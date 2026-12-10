@@ -1,1 +1,1 @@
-udi_interface>=3.2.0
+udi_interface>=3.4.5

@@ -12,6 +12,12 @@ from urllib.parse import urlencode
 LATENT_HEAT_WH_PER_SQFT_IN = 219.0
 GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
 
+POWER_STATUS_UNMONITORED = 0
+POWER_STATUS_OFF = 1
+POWER_STATUS_HEATING = 2
+POWER_STATUS_FAULT_NO_LOAD = 3
+POWER_STATUS_ACTIVE_NO_DEMAND = 4
+
 US_STATE_ABBREVS = {
     "AL": "Alabama", "AK": "Alaska", "AZ": "Arizona", "AR": "Arkansas",
     "CA": "California", "CO": "Colorado", "CT": "Connecticut", "DE": "Delaware",
@@ -44,6 +50,9 @@ class HeatTapeConfig:
     drain_buffer_hours: float = 1.5
     natural_melt_factor: float = 0.005
     temp_sensor_node: str = ""
+    power_sensor_node: str = ""
+    cable_length_ft: Optional[float] = None
+    power_on_threshold_w: float = 10.0
 
     @classmethod
     def from_params(cls, params: Dict[str, Any]) -> "HeatTapeConfig":
@@ -65,6 +74,9 @@ class HeatTapeConfig:
             except (TypeError, ValueError):
                 return None
 
+        raw_length = _opt_num("cable_length_ft")
+        cable_length_ft = raw_length if (raw_length is not None and raw_length > 0) else None
+
         return cls(
             zipcode=str(params.get("zipcode") or "").strip(),
             city=str(params.get("city") or "").strip(),
@@ -79,6 +91,9 @@ class HeatTapeConfig:
             drain_buffer_hours=_num("drain_buffer_hours", 1.5),
             natural_melt_factor=_num("natural_melt_factor", 0.005),
             temp_sensor_node=str(params.get("temp_sensor_node") or "").strip(),
+            power_sensor_node=str(params.get("power_sensor_node") or "").strip(),
+            cable_length_ft=cable_length_ft,
+            power_on_threshold_w=max(0.0, _num("power_on_threshold_w", 10.0)),
         )
 
 
@@ -259,11 +274,14 @@ def fetch_open_meteo(lat: float, lon: float) -> Dict[str, Any]:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def hourly_tape_melt_inches(cfg: HeatTapeConfig) -> float:
+def hourly_tape_melt_inches(
+    cfg: HeatTapeConfig, watts_per_ft: Optional[float] = None
+) -> float:
     wh_per_in = cfg.channel_width_ft * LATENT_HEAT_WH_PER_SQFT_IN
     if wh_per_in <= 0:
         return 0.0
-    return (cfg.cable_watts_per_ft * cfg.thermal_efficiency) / wh_per_in
+    effective_watts = watts_per_ft if watts_per_ft is not None else cfg.cable_watts_per_ft
+    return (effective_watts * cfg.thermal_efficiency) / wh_per_in
 
 
 def step_snow_balance(
@@ -272,6 +290,7 @@ def step_snow_balance(
     cfg: HeatTapeConfig,
     now_utc: Optional[datetime] = None,
     external_temp_f: Optional[float] = None,
+    measured_power_w: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Advance the virtual snow balance up to now_utc and return updated metrics."""
     now_utc = now_utc or datetime.now(timezone.utc)
@@ -282,7 +301,22 @@ def step_snow_balance(
         last_run = datetime.fromisoformat(state["last_run_utc"])
         elapsed_hrs = max(0.0, (now_utc - last_run).total_seconds() / 3600.0)
 
-    melt_per_hr = hourly_tape_melt_inches(cfg)
+    prev_tape_on = bool(state.get("tape_on", False))
+
+    if measured_power_w is not None:
+        power_detected = measured_power_w >= cfg.power_on_threshold_w
+        heating_active = power_detected
+        if power_detected and cfg.cable_length_ft and cfg.cable_length_ft > 0:
+            active_watts_per_ft = measured_power_w / cfg.cable_length_ft
+            melt_per_hr = hourly_tape_melt_inches(cfg, watts_per_ft=active_watts_per_ft)
+        else:
+            active_watts_per_ft = cfg.cable_watts_per_ft
+            melt_per_hr = hourly_tape_melt_inches(cfg)
+    else:
+        power_detected = None
+        heating_active = prev_tape_on
+        active_watts_per_ft = cfg.cable_watts_per_ft
+        melt_per_hr = hourly_tape_melt_inches(cfg)
 
     last_processed_str = state.get("last_processed_hour")
     last_processed_dt = (
@@ -317,7 +351,7 @@ def step_snow_balance(
             if effective_temp_f is not None and effective_temp_f > 33.0:
                 state["channel_swe_in"] -= (effective_temp_f - 33.0) * cfg.natural_melt_factor
 
-            if state["tape_on"]:
+            if heating_active:
                 state["channel_swe_in"] -= melt_per_hr
 
             state["channel_swe_in"] = max(0.0, round(state["channel_swe_in"], 4))
@@ -337,16 +371,30 @@ def step_snow_balance(
         state["drain_buffer_remaining_hrs"] = cfg.drain_buffer_hours
         desired_on = in_temp_window
     elif swe > 0.0:
-        desired_on = bool(state["tape_on"]) and in_temp_window
+        desired_on = prev_tape_on and in_temp_window
     else:
-        if state["tape_on"] and state["drain_buffer_remaining_hrs"] > 0:
-            state["drain_buffer_remaining_hrs"] = max(
-                0.0, round(state["drain_buffer_remaining_hrs"] - elapsed_hrs, 2)
-            )
+        if prev_tape_on and state["drain_buffer_remaining_hrs"] > 0:
+            if heating_active:
+                state["drain_buffer_remaining_hrs"] = max(
+                    0.0, round(state["drain_buffer_remaining_hrs"] - elapsed_hrs, 2)
+                )
             desired_on = state["drain_buffer_remaining_hrs"] > 0 and in_temp_window
         else:
             state["drain_buffer_remaining_hrs"] = 0.0
             desired_on = False
+
+    power_enable = desired_on
+
+    if measured_power_w is None:
+        power_status = POWER_STATUS_UNMONITORED
+    elif power_detected:
+        power_status = POWER_STATUS_HEATING if desired_on else POWER_STATUS_ACTIVE_NO_DEMAND
+    else:
+        power_status = (
+            POWER_STATUS_FAULT_NO_LOAD
+            if (prev_tape_on and desired_on)
+            else POWER_STATUS_OFF
+        )
 
     est_hours_left = round(swe / melt_per_hr, 1) if melt_per_hr > 0 else 0.0
     state["tape_on"] = desired_on
@@ -354,9 +402,13 @@ def step_snow_balance(
 
     return {
         "desired_on": desired_on,
+        "power_enable": power_enable,
         "channel_swe_in": round(swe, 3),
         "current_temp_f": round(current_temp_f, 1),
         "est_hours_left": est_hours_left,
         "drain_buffer_left": round(state["drain_buffer_remaining_hrs"], 1),
         "ground_depth_in": current_ground_depth_in,
+        "measured_power_w": round(measured_power_w, 1) if measured_power_w is not None else 0.0,
+        "power_status": power_status,
+        "effective_watts_per_ft": round(active_watts_per_ft, 2),
     }

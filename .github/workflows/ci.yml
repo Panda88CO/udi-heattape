@@ -10,8 +10,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Run snow-balance unit tests
+      - name: Run unit tests
         run: python3 -m unittest discover -v -s tests
-      - name: Validate server.json and IoX profile XMLs
+      - name: Validate server.json and dynamic JSON profile
         run: |
-          python3 -c "import json, glob, xml.etree.ElementTree as ET; json.load(open('server.json')); [ET.parse(f) for f in glob.glob('profile/**/*.xml', recursive=True)]"
+          python3 -c "import json; from dynamic_profile import build_dynamic_profile, validate_dynamic_profile; json.load(open('server.json')); p = build_dynamic_profile(); validate_dynamic_profile(p); json.dumps(p)"

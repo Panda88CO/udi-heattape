@@ -1,6 +1,11 @@
 import unittest
 from datetime import datetime, timezone
 from snow_balance import (
+    POWER_STATUS_ACTIVE_NO_DEMAND,
+    POWER_STATUS_FAULT_NO_LOAD,
+    POWER_STATUS_HEATING,
+    POWER_STATUS_OFF,
+    POWER_STATUS_UNMONITORED,
     HeatTapeConfig,
     default_state,
     resolve_location,
@@ -214,6 +219,113 @@ class TestSnowBalance(unittest.TestCase):
             resolve_location(fetcher=fake_fetcher_multi)
         with self.assertRaises(ValueError):
             resolve_location(zipcode="00000", city="Nowhere", fetcher=lambda q, c=10: [])
+
+    def test_from_params_power_options(self):
+        cfg = HeatTapeConfig.from_params(
+            {
+                "power_sensor_node": "  ZW015_1.CPW  ",
+                "cable_length_ft": "100",
+                "power_on_threshold_w": "15.5",
+            }
+        )
+        self.assertEqual(cfg.power_sensor_node, "ZW015_1.CPW")
+        self.assertEqual(cfg.cable_length_ft, 100.0)
+        self.assertEqual(cfg.power_on_threshold_w, 15.5)
+
+        cfg_blank = HeatTapeConfig.from_params({"cable_length_ft": ""})
+        self.assertIsNone(cfg_blank.cable_length_ft)
+
+        cfg_zero = HeatTapeConfig.from_params({"cable_length_ft": "0"})
+        self.assertIsNone(cfg_zero.cable_length_ft)
+
+    def test_power_enable_and_closed_loop_power_monitoring(self):
+        now = datetime(2026, 12, 6, 14, 0, tzinfo=timezone.utc)
+        cfg = HeatTapeConfig.from_params(
+            {
+                "power_sensor_node": "ZW015_1.CPW",
+                "cable_length_ft": "100",
+                "power_on_threshold_w": "10",
+            }
+        )
+
+        # 1. No snow -> Power Enable is False, Power Status is OFF when 0W
+        state_dry = default_state()
+        hourly_dry = {
+            "time": ["2026-12-06T13:00", "2026-12-06T14:00"],
+            "temperature_2m": [28.0, 28.0],
+            "snowfall_water_equivalent": [0.0, 0.0],
+            "snow_depth": [0.0, 0.0],
+        }
+        res_dry = step_snow_balance(state_dry, hourly_dry, cfg, now_utc=now, measured_power_w=0.0)
+        self.assertFalse(res_dry["desired_on"])
+        self.assertFalse(res_dry["power_enable"])
+        self.assertEqual(res_dry["power_status"], POWER_STATUS_OFF)
+
+        # Unmonitored returns POWER_STATUS_UNMONITORED
+        res_unmon = step_snow_balance(default_state(), hourly_dry, cfg, now_utc=now)
+        self.assertEqual(res_unmon["power_status"], POWER_STATUS_UNMONITORED)
+
+        # 2. Initial snowfall: prev_tape_on=False and 0W does NOT raise false GFCI fault
+        state_init = default_state()
+        hourly_snow = {
+            "time": ["2026-12-06T13:00", "2026-12-06T14:00"],
+            "temperature_2m": [28.0, 28.0],
+            "snowfall_water_equivalent": [0.0, 5.08],  # 0.20 in SWE
+            "snow_depth": [0.1, 0.2],
+        }
+        res_init = step_snow_balance(state_init, hourly_snow, cfg, now_utc=now, measured_power_w=0.0)
+        self.assertTrue(res_init["desired_on"])
+        self.assertTrue(res_init["power_enable"])
+        self.assertEqual(res_init["power_status"], POWER_STATUS_OFF)
+
+        # 3. Active heating with 800W across 100ft (8 W/ft) melts faster than 6 W/ft nominal
+        state_heat = default_state()
+        state_heat["channel_swe_in"] = 0.20
+        state_heat["tape_on"] = True
+        state_heat["last_processed_hour"] = "2026-12-06T13:00:00+00:00"
+        hourly_idle = {
+            "time": ["2026-12-06T14:00"],
+            "temperature_2m": [28.0],
+            "snowfall_water_equivalent": [0.0],
+            "snow_depth": [0.2],
+        }
+        res_heat = step_snow_balance(state_heat, hourly_idle, cfg, now_utc=now, measured_power_w=800.0)
+        self.assertEqual(res_heat["power_status"], POWER_STATUS_HEATING)
+        self.assertEqual(res_heat["effective_watts_per_ft"], 8.0)
+        # 8 * 0.60 / (0.5 * 219) = 0.0438356 in/hr -> 0.20 - 0.0438 = 0.1562 in
+        self.assertAlmostEqual(res_heat["channel_swe_in"], 0.156, places=3)
+
+        # 4. GFCI trip while tape_on=True: 0W -> no phantom melt subtracted, FAULT_NO_LOAD
+        state_trip = default_state()
+        state_trip["channel_swe_in"] = 0.20
+        state_trip["tape_on"] = True
+        state_trip["last_processed_hour"] = "2026-12-06T13:00:00+00:00"
+        res_trip = step_snow_balance(state_trip, hourly_idle, cfg, now_utc=now, measured_power_w=0.0)
+        self.assertAlmostEqual(res_trip["channel_swe_in"], 0.2, places=3)
+        self.assertTrue(res_trip["power_enable"])
+        self.assertEqual(res_trip["power_status"], POWER_STATUS_FAULT_NO_LOAD)
+
+        # 5. GFCI trip during drain buffer: drain buffer does NOT count down
+        state_buf_trip = default_state()
+        state_buf_trip["channel_swe_in"] = 0.0
+        state_buf_trip["tape_on"] = True
+        state_buf_trip["drain_buffer_remaining_hrs"] = 1.5
+        state_buf_trip["last_processed_hour"] = "2026-12-06T13:00:00+00:00"
+        state_buf_trip["last_run_utc"] = "2026-12-06T13:30:00+00:00"
+        res_buf_trip = step_snow_balance(state_buf_trip, hourly_idle, cfg, now_utc=now, measured_power_w=0.0)
+        self.assertEqual(res_buf_trip["drain_buffer_left"], 1.5)
+        self.assertEqual(res_buf_trip["power_status"], POWER_STATUS_FAULT_NO_LOAD)
+
+        # 6. Manual override while demand is OFF: melt IS credited, status = ACTIVE_NO_DEMAND
+        state_manual = default_state()
+        state_manual["channel_swe_in"] = 0.04
+        state_manual["tape_on"] = False
+        state_manual["last_processed_hour"] = "2026-12-06T13:00:00+00:00"
+        res_manual = step_snow_balance(state_manual, hourly_idle, cfg, now_utc=now, measured_power_w=600.0)
+        # 600W / 100ft = 6 W/ft -> 0.0329 in/hr -> 0.04 - 0.0329 = 0.0071 in
+        self.assertAlmostEqual(res_manual["channel_swe_in"], 0.007, places=3)
+        self.assertFalse(res_manual["power_enable"])
+        self.assertEqual(res_manual["power_status"], POWER_STATUS_ACTIVE_NO_DEMAND)
 
 
 if __name__ == "__main__":

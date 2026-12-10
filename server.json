@@ -9,7 +9,6 @@
   "shortPoll": "60",
   "longPoll": "1800",
   "logLevel": "INFO",
-  "profile_version": "1.0.0",
   "customParams": {
     "zipcode": "",
     "city": "",
@@ -23,7 +22,10 @@
     "temp_max_f": "36.0",
     "drain_buffer_hours": "1.5",
     "natural_melt_factor": "0.005",
-    "temp_sensor_node": ""
+    "temp_sensor_node": "",
+    "power_sensor_node": "",
+    "cable_length_ft": "",
+    "power_on_threshold_w": "10.0"
   },
   "credits": [
     {

@@ -8,12 +8,15 @@ import threading
 import time
 from typing import Optional, Tuple
 from udi_interface import Custom, Interface, ISY, LOGGER, Node
+from dynamic_profile import DEFAULT_DRIVERS, build_dynamic_profile
 from iox_sensor import (
     build_iox_status_path,
     parse_iox_node_spec,
+    parse_iox_power_xml,
     parse_iox_temperature_xml,
 )
 from snow_balance import (
+    POWER_STATUS_FAULT_NO_LOAD,
     HeatTapeConfig,
     default_state,
     fetch_open_meteo,
@@ -26,12 +29,15 @@ class HeatTapeNode(Node):
     id = "HEATTAPE"
 
     drivers = [
-        {"driver": "ST", "value": 0, "uom": 25},     # 0=Off, 1=On
-        {"driver": "GV0", "value": 0.0, "uom": 105},  # Virtual Channel SWE (in)
-        {"driver": "GV1", "value": 32.0, "uom": 17},  # Outdoor Temp (°F)
-        {"driver": "GV2", "value": 0.0, "uom": 20},   # Est. Melt Time Left (hrs)
-        {"driver": "GV3", "value": 0.0, "uom": 20},   # Drain Buffer Left (hrs)
-        {"driver": "GV4", "value": 0.0, "uom": 105},  # Model Ground Snow Depth (in)
+        {"driver": "ST", "value": 0, "uom": 25, "name": "Heat Tape Demand"},
+        {"driver": "GV0", "value": 0.0, "uom": 105, "name": "Channel SWE"},
+        {"driver": "GV1", "value": 32.0, "uom": 17, "name": "Outdoor Temperature"},
+        {"driver": "GV2", "value": 0.0, "uom": 20, "name": "Est. Melt Time Left"},
+        {"driver": "GV3", "value": 0.0, "uom": 20, "name": "Drain Buffer Left"},
+        {"driver": "GV4", "value": 0.0, "uom": 105, "name": "Ground Snow Depth"},
+        {"driver": "GV5", "value": 0, "uom": 25, "name": "Power Enable"},
+        {"driver": "GV6", "value": 0.0, "uom": 73, "name": "Measured Power"},
+        {"driver": "GV7", "value": 0, "uom": 25, "name": "Power Status"},
     ]
 
     def __init__(self, polyglot, primary, address, name):
@@ -42,25 +48,47 @@ class HeatTapeNode(Node):
         self.isy = None
         self.params = {}
         self.state = default_state()
+        self._started = False
+        self._bootstrapped = False
         self._data_loaded = False
         self._params_loaded = False
         self._initial_sync_done = False
 
         self.poly.subscribe(self.poly.START, self.start, address)
+        self.poly.subscribe(self.poly.CONFIGDONE, self.config_done_handler)
         self.poly.subscribe(self.poly.CUSTOMPARAMS, self.parameter_handler)
         self.poly.subscribe(self.poly.CUSTOMDATA, self.data_handler)
         self.poly.subscribe(self.poly.POLL, self.poll)
 
+    def config_done_handler(self):
+        with self._lock:
+            if self._bootstrapped:
+                return
+            self._bootstrapped = True
+
+        threading.Thread(
+            target=self._bootstrap_dynamic_profile_and_node,
+            name="DynamicProfileBootstrap",
+            daemon=True,
+        ).start()
+
+    def _bootstrap_dynamic_profile_and_node(self):
+        try:
+            profile = build_dynamic_profile(self.drivers or DEFAULT_DRIVERS)
+            self.poly.updateJsonProfile(profile, {"waitResponse": True})
+            self._clear_notice("profile")
+            LOGGER.info("Dynamic JSON profile updated successfully.")
+        except Exception as exc:
+            msg = f"Dynamic JSON profile update failed (requires PG3x 3.4.5+ / IoX 6.0.6+): {exc}"
+            LOGGER.error(msg)
+            self._set_notice("profile", msg)
+
+        self.poly.addNode(self)
+
     def start(self):
-        self.poly.updateProfile()
-        self.poly.setCustomParamsDoc(
-            "Configure zipcode and city (or explicit latitude/longitude overrides), "
-            "cable_watts_per_ft, channel_width_ft, thermal_efficiency, swe_trigger_in, "
-            "temp_min_f, temp_max_f, drain_buffer_hours, natural_melt_factor, and "
-            "optional temp_sensor_node (e.g., n005_outside.CLITEMP or ZW012_1.ST; "
-            "requires enabling 'Allow Unrestricted ISY Access by Node Server' in "
-            "PG3x Configuration)."
-        )
+        self.poly.setCustomParamsDoc()
+        with self._lock:
+            self._started = True
         self._maybe_initial_sync()
 
     def _ensure_isy(self):
@@ -83,8 +111,9 @@ class HeatTapeNode(Node):
         with self._lock:
             self.params = params or {}
             self._params_loaded = True
-            sensor_spec = str(self.params.get("temp_sensor_node") or "").strip()
-        if sensor_spec:
+            temp_spec = str(self.params.get("temp_sensor_node") or "").strip()
+            power_spec = str(self.params.get("power_sensor_node") or "").strip()
+        if temp_spec or power_spec:
             self._ensure_isy()
         else:
             self._clear_notice("isy_access")
@@ -103,7 +132,10 @@ class HeatTapeNode(Node):
 
     def _maybe_initial_sync(self):
         with self._lock:
-            if not (self._params_loaded and self._data_loaded) or self._initial_sync_done:
+            if (
+                not (self._started and self._params_loaded and self._data_loaded)
+                or self._initial_sync_done
+            ):
                 return
             self._initial_sync_done = True
         self.evaluate_snow_balance(force_report=True)
@@ -112,7 +144,9 @@ class HeatTapeNode(Node):
         if pollflag == "longPoll":
             self.evaluate_snow_balance(force_report=False)
 
-    def _read_external_temperature(self, sensor_spec: str) -> Optional[float]:
+    def _fetch_iox_status_xml(
+        self, sensor_spec: str, param_name: str
+    ) -> Optional[Tuple[str, Optional[str]]]:
         if not sensor_spec:
             return None
 
@@ -121,7 +155,7 @@ class HeatTapeNode(Node):
             path = build_iox_status_path(node_addr, driver)
         except ValueError as exc:
             LOGGER.warning(
-                f"Invalid temp_sensor_node '{sensor_spec}': {exc}; falling back to Open-Meteo."
+                f"Invalid {param_name} '{sensor_spec}': {exc}; skipping IoX read."
             )
             return None
 
@@ -132,8 +166,8 @@ class HeatTapeNode(Node):
 
         if isy.unauthorized:
             msg = (
-                "temp_sensor_node requires 'Allow Unrestricted ISY Access by Node Server' "
-                "in PG3x Configuration; falling back to Open-Meteo temperature."
+                f"{param_name} requires 'Allow Unrestricted ISY Access by Node Server' "
+                "in PG3x Configuration."
             )
             LOGGER.warning(msg)
             self._set_notice("isy_access", msg)
@@ -141,7 +175,7 @@ class HeatTapeNode(Node):
 
         if not isy.valid:
             LOGGER.warning(
-                "ISY connection info not yet available; falling back to Open-Meteo temperature."
+                f"ISY connection info not yet available; skipping {param_name} read."
             )
             return None
 
@@ -150,14 +184,38 @@ class HeatTapeNode(Node):
         try:
             xml_text = isy.cmd(path)
             if not xml_text:
-                LOGGER.warning(
-                    f"Empty response from IoX for '{sensor_spec}'; falling back to Open-Meteo."
-                )
+                LOGGER.warning(f"Empty response from IoX for '{sensor_spec}'.")
                 return None
+            return xml_text, driver
+        except Exception as exc:
+            LOGGER.warning(f"Failed to fetch IoX status '{sensor_spec}': {exc}.")
+            return None
+
+    def _read_external_temperature(self, sensor_spec: str) -> Optional[float]:
+        fetched = self._fetch_iox_status_xml(sensor_spec, "temp_sensor_node")
+        if fetched is None:
+            return None
+        xml_text, driver = fetched
+        try:
             return parse_iox_temperature_xml(xml_text, driver=driver)
         except Exception as exc:
             LOGGER.warning(
-                f"Failed to read IoX sensor '{sensor_spec}': {exc}; falling back to Open-Meteo."
+                f"Failed to parse IoX temperature sensor '{sensor_spec}': {exc}; "
+                "falling back to Open-Meteo."
+            )
+            return None
+
+    def _read_external_power(self, sensor_spec: str) -> Optional[float]:
+        fetched = self._fetch_iox_status_xml(sensor_spec, "power_sensor_node")
+        if fetched is None:
+            return None
+        xml_text, driver = fetched
+        try:
+            return parse_iox_power_xml(xml_text, driver=driver)
+        except Exception as exc:
+            LOGGER.warning(
+                f"Failed to parse IoX power sensor '{sensor_spec}': {exc}; "
+                "continuing without live power feedback."
             )
             return None
 
@@ -227,6 +285,10 @@ class HeatTapeNode(Node):
         if cfg.temp_sensor_node:
             external_temp_f = self._read_external_temperature(cfg.temp_sensor_node)
 
+        measured_power_w = None
+        if cfg.power_sensor_node:
+            measured_power_w = self._read_external_power(cfg.power_sensor_node)
+
         with self._lock:
             prev_on = bool(self.state.get("tape_on", False))
             try:
@@ -235,6 +297,7 @@ class HeatTapeNode(Node):
                     weather["hourly"],
                     cfg,
                     external_temp_f=external_temp_f,
+                    measured_power_w=measured_power_w,
                 )
             except Exception as exc:
                 LOGGER.error(f"Snow balance calculation error: {exc}")
@@ -249,14 +312,32 @@ class HeatTapeNode(Node):
             self.setDriver("GV2", metrics["est_hours_left"])
             self.setDriver("GV3", metrics["drain_buffer_left"])
             self.setDriver("GV4", metrics["ground_depth_in"])
+            self.setDriver("GV5", 1 if metrics["power_enable"] else 0)
+            self.setDriver("GV6", metrics["measured_power_w"])
+            self.setDriver("GV7", metrics["power_status"])
 
             if desired_on != prev_on or force_report:
                 self.reportCmd("DON" if desired_on else "DOF")
 
+        if metrics["power_status"] == POWER_STATUS_FAULT_NO_LOAD:
+            self._set_notice(
+                "power_fault",
+                "Heat tape demand is ON but measured power is below threshold; "
+                "check GFCI breaker or outlet.",
+            )
+        else:
+            self._clear_notice("power_fault")
+
         temp_src = f"IoX:{cfg.temp_sensor_node}" if external_temp_f is not None else "Open-Meteo"
+        power_desc = (
+            f"{metrics['measured_power_w']}W"
+            if measured_power_w is not None
+            else "unmonitored"
+        )
         LOGGER.info(
             f"Temp={metrics['current_temp_f']}F ({temp_src}) | SWE={metrics['channel_swe_in']}in | "
-            f"MeltLeft={metrics['est_hours_left']}h | Tape={'ON' if desired_on else 'OFF'}"
+            f"MeltLeft={metrics['est_hours_left']}h | Tape={'ON' if desired_on else 'OFF'} | "
+            f"PowerEnable={'Enabled' if metrics['power_enable'] else 'Disabled'} | Power={power_desc}"
         )
 
     def cmd_query(self, command):
@@ -290,8 +371,7 @@ if __name__ == "__main__":
     try:
         polyglot = Interface([HeatTapeNode])
         polyglot.start({"version": "1.0.0", "requestId": True})
-        node = HeatTapeNode(polyglot, "heattape", "heattape", "Roof Heat Tape Controller")
-        polyglot.addNode(node)
+        HeatTapeNode(polyglot, "heattape", "heattape", "Roof Heat Tape Controller")
         polyglot.ready()
         polyglot.runForever()
     except (KeyboardInterrupt, SystemExit):

@@ -38,29 +38,26 @@ $$\text{Melt Time (hours)} = \frac{\text{SWE}_{\text{inches}} \times W_{\text{ef
 
 ```text
 udi-heattape/
-├── .github/workflows/ci.yml        # Validates Python tests, JSON, and profile XML on push
+├── .github/workflows/ci.yml        # Validates Python tests, server.json, and dynamic profile on push
 ├── .vscode/                        # Test Explorer, debug config, and validation tasks
-├── profile/
-│   ├── editor/editors.xml
-│   ├── nls/en_us.txt
-│   └── nodedef/nodedefs.xml
-├── tests/test_snow_balance.py      # Offline storm, deep-freeze, drain-buffer, and midnight-UTC tests
+├── tests/                          # Offline snow-balance, IoX sensor, and dynamic profile tests
 ├── .gitignore
+├── dynamic_profile.py              # PG3x Dynamic JSON Profile builder and validator
 ├── heat-tape.py                    # PG3x Polyglot v3x node server entry point
 ├── install.sh                      # PG3x dependency installer
 ├── iox_sensor.py                   # Pure-Python IoX node spec & status XML temperature parser
-├── requirements.txt                # udi_interface>=3.2.0
+├── requirements.txt                # udi_interface>=3.4.5
 ├── server.json                     # PG3x plugin manifest
 └── snow_balance.py                 # Pure-Python Open-Meteo & thermal balance engine
 ```
 
 ## 3. Local Testing
 
-Run the offline unit tests and validate `server.json` and IoX profile XMLs:
+Run the offline unit tests and validate `server.json` and the dynamic JSON profile:
 
 ```bash
 python3 -m unittest discover -v -s tests
-python3 -c "import json, glob, xml.etree.ElementTree as ET; json.load(open('server.json')); [ET.parse(f) for f in glob.glob('profile/**/*.xml', recursive=True)]; print('All JSON and XML files valid!')"
+python3 -c "import json; from dynamic_profile import build_dynamic_profile, validate_dynamic_profile; json.load(open('server.json')); p = build_dynamic_profile(); validate_dynamic_profile(p); json.dumps(p); print('Valid dynamic profile!')"
 ```
 
 ## 4. Deployment & IoX Automation Setup
@@ -72,7 +69,7 @@ python3 -c "import json, glob, xml.etree.ElementTree as ET; json.load(open('serv
    git commit -m "Initial PG3x Roof Heat Tape node server"
    git push -u origin main
    ```
-2. **Install in eISY-UI / PG3x:**
+2. **Install in eISY-UI / PG3x (requires PG3x 3.4.5+ / IoX 6.0.6+ for Dynamic Profiles):**
    - Go to **eISY-UI → Plugins (PG3x) → Plugins Store → Add Custom Plugin** and paste `https://github.com/Panda88CO/udi-heattape`.
    - In **Configuration**, enter your `zipcode` and `city` (for example `96150` and `South Lake Tahoe, CA`) along with `cable_watts_per_ft`, then restart the node server.
      - Coordinates are resolved automatically via Open-Meteo's free Geocoding API (`https://geocoding-api.open-meteo.com/v1/search`) and cached in plugin state so lookups only run when `zipcode` or `city` changes.
@@ -80,6 +77,14 @@ python3 -c "import json, glob, xml.etree.ElementTree as ET; json.load(open('serv
    - *(Optional)* To use an outdoor temperature sensor node already in IoX instead of Open-Meteo's `temperature_2m`, set `temp_sensor_node` in **Configuration** and check **Allow Unrestricted ISY Access by Node Server**:
      - Supported formats: `n005_outside.CLITEMP`, `ZW012_1:ST`, `1A 2B 3C 1.CLITEMP`, `${sys.node.n005_outside.CLITEMP}`, or just the node address (auto-selects `CLITEMP`, then numeric `ST`).
      - Temperature units (`°F`, `°C`, `K`, and Insteon UOM `101`) are converted to `°F` automatically. If the IoX node is unreachable or unauthorized, the controller logs a warning and falls back to Open-Meteo `temperature_2m`.
+   - *(Optional)* To feed live heat tape power consumption (Watts / kW) from a power-metering IoX outlet/plug node, set `power_sensor_node` (e.g., `ZW015_1.CPW` or `n006_outlet.ST`) and enable **Allow Unrestricted ISY Access by Node Server**:
+     - `power_on_threshold_w` (default `10.0` W) determines whether the tape is actively drawing power. When monitored, cable melt is only subtracted when measured power confirms heating is active, preventing phantom melting if a GFCI trips (`Power Status` = `Fault (No Load)`).
+     - `cable_length_ft` *(optional)*: when set alongside `power_sensor_node`, live `measured_watts / cable_length_ft` is used for the melt rate instead of the static `cable_watts_per_ft`.
+     - Exposed power drivers: `Power Enable` (`GV5`: `Disabled`/`Enabled`), `Measured Power` (`GV6`: W), and `Power Status` (`GV7`: `Not Monitored`, `Off`, `Heating`, `Fault (No Load)`, `Active (No Demand)`).
 3. **Create IoX Programs:**
-   - **Program 1 (ON):** If `'Roof Heat Tape Controller' is switched On` → `Set 'Roof Heat Tape Outlet' On`
-   - **Program 2 (OFF):** If `'Roof Heat Tape Controller' is switched Off` → `Set 'Roof Heat Tape Outlet' Off`
+   - **Using `DON` / `DOF` triggers:**
+     - **Program 1 (ON):** If `'Roof Heat Tape Controller' is switched On` → `Set 'Roof Heat Tape Outlet' On`
+     - **Program 2 (OFF):** If `'Roof Heat Tape Controller' is switched Off` → `Set 'Roof Heat Tape Outlet' Off`
+   - **Or using `Power Enable` (`GV5`) directly:**
+     - **Enable Power:** If `'Roof Heat Tape Controller' Power Enable is Enabled` → `Set 'Roof Heat Tape Outlet' On`
+     - **Cut Power (no snow to melt):** If `'Roof Heat Tape Controller' Power Enable is Disabled` → `Set 'Roof Heat Tape Outlet' Off`

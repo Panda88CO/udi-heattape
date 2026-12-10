@@ -4,6 +4,7 @@ import unittest
 from iox_sensor import (
     build_iox_status_path,
     parse_iox_node_spec,
+    parse_iox_power_xml,
     parse_iox_temperature_xml,
 )
 
@@ -23,6 +24,7 @@ class _DummyNotices(dict):
 
 class _DummyPoly:
     START = "START"
+    CONFIGDONE = "CONFIGDONE"
     CUSTOMPARAMS = "CUSTOMPARAMS"
     CUSTOMDATA = "CUSTOMDATA"
     POLL = "POLL"
@@ -212,6 +214,57 @@ class TestIoxSensor(unittest.TestCase):
             self.assertIn("location", poly.Notices)
         finally:
             mod.resolve_location = orig_resolve
+
+    def test_parse_iox_power_xml_formats(self):
+        xml_watts = '<property id="CPW" value="6425" formatted="642.5 W" uom="73" prec="1"/>'
+        self.assertEqual(parse_iox_power_xml(xml_watts, driver="CPW"), 642.5)
+
+        xml_kw = '<property id="CPW" value="125" formatted="1.25 kW" uom="30" prec="2"/>'
+        self.assertEqual(parse_iox_power_xml(xml_kw, driver="CPW"), 1250.0)
+
+        xml_kw_raw = '<property id="ST" value="15" uom="30" prec="1"/>'
+        self.assertEqual(parse_iox_power_xml(xml_kw_raw, driver="ST"), 1500.0)
+
+        xml_multi = (
+            "<nodeInfo><node>"
+            '<property id="ST" value="100" formatted="On" uom="78"/>'
+            '<property id="CPW" value="480" formatted="480 W" uom="73"/>'
+            "</node></nodeInfo>"
+        )
+        self.assertEqual(parse_iox_power_xml(xml_multi), 480.0)
+
+        xml_st_watts = '<property id="ST" value="520" formatted="520 W" uom="73"/>'
+        self.assertEqual(parse_iox_power_xml(xml_st_watts), 520.0)
+
+        xml_neg = '<property id="CPW" value="-5" uom="73"/>'
+        self.assertEqual(parse_iox_power_xml(xml_neg, driver="CPW"), 0.0)
+
+        with self.assertRaises(ValueError):
+            parse_iox_power_xml(
+                '<property id="ST" value="100" formatted="On" uom="78"/>'
+            )
+
+    def test_heat_tape_node_read_external_power(self):
+        mod = _load_heat_tape_module()
+        poly = _DummyPoly()
+        node = mod.HeatTapeNode(poly, "heattape", "heattape", "Roof Heat Tape Controller")
+
+        node.isy = _DummyISY(
+            valid=True,
+            response='<property id="CPW" value="75" formatted="0.75 kW" uom="30" prec="2"/>',
+        )
+        watts = node._read_external_power("ZW015_1.CPW")
+        self.assertEqual(watts, 750.0)
+        self.assertEqual(node.isy.requested_paths, ["/rest/status/ZW015_1/CPW"])
+        self.assertNotIn("isy_access", poly.Notices)
+
+        node.isy = _DummyISY(valid=False, unauthorized=True)
+        self.assertIsNone(node._read_external_power("ZW015_1.CPW"))
+        self.assertIn("isy_access", poly.Notices)
+
+        node.isy = _DummyISY(valid=True, response="<broken-xml")
+        self.assertIsNone(node._read_external_power("ZW015_1.CPW"))
+        self.assertNotIn("isy_access", poly.Notices)
 
 
 if __name__ == "__main__":

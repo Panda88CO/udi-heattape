@@ -10,12 +10,12 @@
       "problemMatcher": []
     },
     {
-      "label": "PG3x: Validate server.json & Profile XMLs",
+      "label": "PG3x: Validate server.json & Dynamic Profile",
       "type": "shell",
       "command": "python3",
       "args": [
         "-c",
-        "import json, glob, xml.etree.ElementTree as ET; json.load(open('server.json')); [ET.parse(f) for f in glob.glob('profile/**/*.xml', recursive=True)]; print('All JSON and XML files valid!')"
+        "import json; from dynamic_profile import build_dynamic_profile, validate_dynamic_profile; json.load(open('server.json')); p = build_dynamic_profile(); validate_dynamic_profile(p); json.dumps(p); print('server.json and dynamic profile valid!')"
       ],
       "problemMatcher": []
     },

@@ -9,6 +9,8 @@ from urllib.parse import quote
 
 TEMPERATURE_UOMS = {"17", "4", "26", "101"}
 ST_TEMP_UOMS = TEMPERATURE_UOMS | {"14", ""}
+POWER_UOMS = {"73", "30"}
+ST_POWER_UOMS = POWER_UOMS | {""}
 
 
 def parse_iox_node_spec(spec: str) -> Tuple[str, Optional[str]]:
@@ -55,39 +57,7 @@ def build_iox_status_path(node_addr: str, driver: Optional[str] = None) -> str:
     return f"/rest/status/{encoded_addr}"
 
 
-def _select_temperature_property(
-    properties: list, driver: Optional[str] = None
-) -> ET.Element:
-    if driver:
-        target = driver.strip().upper()
-        for prop in properties:
-            if (prop.attrib.get("id") or "").strip().upper() == target:
-                return prop
-        if len(properties) == 1 and not (properties[0].attrib.get("id") or "").strip():
-            return properties[0]
-        raise ValueError(f"Driver '{target}' not found in IoX status XML.")
-
-    for prop in properties:
-        if (prop.attrib.get("id") or "").strip().upper() == "CLITEMP":
-            return prop
-
-    for prop in properties:
-        if (prop.attrib.get("id") or "").strip().upper() == "ST":
-            uom = (prop.attrib.get("uom") or "").strip()
-            formatted = (prop.attrib.get("formatted") or "").strip()
-            if uom in ST_TEMP_UOMS and (not formatted or re.search(r"\d", formatted)):
-                return prop
-
-    for prop in properties:
-        uom = (prop.attrib.get("uom") or "").strip()
-        if uom in TEMPERATURE_UOMS:
-            return prop
-
-    raise ValueError("No temperature property found in IoX status XML.")
-
-
-def parse_iox_temperature_xml(xml_text: str, driver: Optional[str] = None) -> float:
-    """Extract a temperature from IoX /rest/status XML and return °F."""
+def _parse_xml_properties(xml_text: str) -> list:
     if not (xml_text or "").strip():
         raise ValueError("Empty IoX status XML.")
 
@@ -99,9 +69,46 @@ def parse_iox_temperature_xml(xml_text: str, driver: Optional[str] = None) -> fl
     properties = list(root.iter("property"))
     if not properties:
         raise ValueError("No <property> elements found in IoX status XML.")
+    return properties
 
-    prop = _select_temperature_property(properties, driver=driver)
 
+def _select_property(
+    properties: list,
+    driver: Optional[str],
+    primary_id: str,
+    st_uoms: set,
+    any_uoms: set,
+    kind: str,
+) -> ET.Element:
+    if driver:
+        target = driver.strip().upper()
+        for prop in properties:
+            if (prop.attrib.get("id") or "").strip().upper() == target:
+                return prop
+        if len(properties) == 1 and not (properties[0].attrib.get("id") or "").strip():
+            return properties[0]
+        raise ValueError(f"Driver '{target}' not found in IoX status XML.")
+
+    for prop in properties:
+        if (prop.attrib.get("id") or "").strip().upper() == primary_id:
+            return prop
+
+    for prop in properties:
+        if (prop.attrib.get("id") or "").strip().upper() == "ST":
+            uom = (prop.attrib.get("uom") or "").strip()
+            formatted = (prop.attrib.get("formatted") or "").strip()
+            if uom in st_uoms and (not formatted or re.search(r"\d", formatted)):
+                return prop
+
+    for prop in properties:
+        uom = (prop.attrib.get("uom") or "").strip()
+        if uom in any_uoms:
+            return prop
+
+    raise ValueError(f"No {kind} property found in IoX status XML.")
+
+
+def _extract_numeric_property(prop: ET.Element) -> Tuple[float, str, str]:
     formatted = (prop.attrib.get("formatted") or "").strip()
     raw_val = (prop.attrib.get("value") or "").strip()
     uom = (prop.attrib.get("uom") or "").strip()
@@ -115,12 +122,12 @@ def parse_iox_temperature_xml(xml_text: str, driver: Optional[str] = None) -> fl
         match = re.search(r"[-+]?\d+(?:\.\d+)?", formatted)
         if not match:
             raise ValueError(
-                f"Non-numeric formatted value '{formatted}' in IoX temperature property."
+                f"Non-numeric formatted value '{formatted}' in IoX property."
             )
         val = float(match.group(0))
     else:
         if not raw_val:
-            raise ValueError("Missing value attribute in IoX temperature property.")
+            raise ValueError("Missing value attribute in IoX property.")
         if "." in raw_val:
             val = float(raw_val)
         else:
@@ -128,6 +135,22 @@ def parse_iox_temperature_xml(xml_text: str, driver: Optional[str] = None) -> fl
             val = int_val / (10 ** prec) if prec > 0 else float(int_val)
         if uom == "101":
             val = val / 2.0
+
+    return val, uom, formatted
+
+
+def parse_iox_temperature_xml(xml_text: str, driver: Optional[str] = None) -> float:
+    """Extract a temperature from IoX /rest/status XML and return °F."""
+    properties = _parse_xml_properties(xml_text)
+    prop = _select_property(
+        properties,
+        driver=driver,
+        primary_id="CLITEMP",
+        st_uoms=ST_TEMP_UOMS,
+        any_uoms=TEMPERATURE_UOMS,
+        kind="temperature",
+    )
+    val, uom, formatted = _extract_numeric_property(prop)
 
     if uom == "4":
         temp_f = val * 9.0 / 5.0 + 32.0
@@ -142,3 +165,28 @@ def parse_iox_temperature_xml(xml_text: str, driver: Optional[str] = None) -> fl
             temp_f = val
 
     return round(temp_f, 2)
+
+
+def parse_iox_power_xml(xml_text: str, driver: Optional[str] = None) -> float:
+    """Extract instantaneous power from IoX /rest/status XML and return Watts."""
+    properties = _parse_xml_properties(xml_text)
+    prop = _select_property(
+        properties,
+        driver=driver,
+        primary_id="CPW",
+        st_uoms=ST_POWER_UOMS,
+        any_uoms=POWER_UOMS,
+        kind="power",
+    )
+    val, uom, formatted = _extract_numeric_property(prop)
+
+    if uom == "30":
+        watts = val * 1000.0
+    elif uom == "73":
+        watts = val
+    elif re.search(r"\bkW\b", formatted, re.IGNORECASE):
+        watts = val * 1000.0
+    else:
+        watts = val
+
+    return max(0.0, round(watts, 2))
