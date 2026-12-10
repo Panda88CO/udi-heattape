@@ -5,14 +5,16 @@
   "executable": "heat-tape.py",
   "install": "install.sh",
   "description": "Tracks roof snow water equivalent (SWE) via Open-Meteo and controls heat tape runtime.",
-  "notice": "Configure latitude, longitude, and cable watts/ft in the Configuration tab after install.",
+  "notice": "Configure zipcode and city (or latitude/longitude) and cable_watts_per_ft in the Configuration tab after install.",
   "shortPoll": "60",
   "longPoll": "1800",
   "logLevel": "INFO",
   "profile_version": "1.0.0",
   "customParams": {
-    "latitude": "38.9399",
-    "longitude": "-119.9772",
+    "zipcode": "",
+    "city": "",
+    "latitude": "",
+    "longitude": "",
     "cable_watts_per_ft": "6.0",
     "channel_width_ft": "0.5",
     "thermal_efficiency": "0.60",
@@ -20,7 +22,8 @@
     "temp_min_f": "15.0",
     "temp_max_f": "36.0",
     "drain_buffer_hours": "1.5",
-    "natural_melt_factor": "0.005"
+    "natural_melt_factor": "0.005",
+    "temp_sensor_node": ""
   },
   "credits": [
     {

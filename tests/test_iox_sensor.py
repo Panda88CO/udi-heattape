@@ -1,0 +1,218 @@
+import importlib.util
+import os
+import unittest
+from iox_sensor import (
+    build_iox_status_path,
+    parse_iox_node_spec,
+    parse_iox_temperature_xml,
+)
+
+
+def _load_heat_tape_module():
+    path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "heat-tape.py")
+    spec = importlib.util.spec_from_file_location("heat_tape_mod", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class _DummyNotices(dict):
+    def delete(self, key):
+        self.pop(key, None)
+
+
+class _DummyPoly:
+    START = "START"
+    CUSTOMPARAMS = "CUSTOMPARAMS"
+    CUSTOMDATA = "CUSTOMDATA"
+    POLL = "POLL"
+
+    def __init__(self):
+        self.Notices = _DummyNotices()
+        self.sent = []
+
+    def db_getNodeDrivers(self, address):
+        return []
+
+    def subscribe(self, topic, callback, address=None):
+        pass
+
+    def send(self, message, msg_type):
+        self.sent.append((msg_type, message))
+
+
+class _DummyISY:
+    def __init__(self, valid=True, unauthorized=False, response=""):
+        self.valid = valid
+        self.unauthorized = unauthorized
+        self.response = response
+        self.requested_paths = []
+
+    def cmd(self, path):
+        self.requested_paths.append(path)
+        return self.response
+
+
+class TestIoxSensor(unittest.TestCase):
+    def test_parse_iox_node_spec_formats(self):
+        self.assertEqual(parse_iox_node_spec("n005_outside.CLITEMP"), ("n005_outside", "CLITEMP"))
+        self.assertEqual(parse_iox_node_spec("ZW012_1:ST"), ("ZW012_1", "ST"))
+        self.assertEqual(parse_iox_node_spec("n005_outside/clitemp"), ("n005_outside", "CLITEMP"))
+        self.assertEqual(parse_iox_node_spec("1A 2B 3C 1.CLITEMP"), ("1A 2B 3C 1", "CLITEMP"))
+        self.assertEqual(
+            parse_iox_node_spec("${sys.node.n005_outside.CLITEMP}"),
+            ("n005_outside", "CLITEMP"),
+        )
+        self.assertEqual(
+            parse_iox_node_spec("/rest/status/1A 2B 3C 1/CLITEMP"),
+            ("1A 2B 3C 1", "CLITEMP"),
+        )
+        self.assertEqual(parse_iox_node_spec("n005_outside"), ("n005_outside", None))
+        self.assertEqual(parse_iox_node_spec("   "), ("", None))
+
+    def test_build_iox_status_path_encodes_spaces(self):
+        self.assertEqual(
+            build_iox_status_path("1A 2B 3C 1", "CLITEMP"),
+            "/rest/status/1A%202B%203C%201/CLITEMP",
+        )
+        self.assertEqual(build_iox_status_path("n005_outside"), "/rest/status/n005_outside")
+        with self.assertRaises(ValueError):
+            build_iox_status_path("")
+
+    def test_parse_fahrenheit_formatted_and_unscaled_prec(self):
+        xml_formatted = (
+            '<nodeInfo><node><property id="CLITEMP" value="285" '
+            'formatted="28.5°F" uom="17" prec="1"/></node></nodeInfo>'
+        )
+        self.assertEqual(parse_iox_temperature_xml(xml_formatted, driver="CLITEMP"), 28.5)
+
+        xml_unscaled = '<property id="CLITEMP" value="285" uom="17" prec="1"/>'
+        self.assertEqual(parse_iox_temperature_xml(xml_unscaled, driver="CLITEMP"), 28.5)
+
+    def test_parse_celsius_and_kelvin_conversion(self):
+        xml_c = '<property id="CLITEMP" value="0" formatted="0.0 C" uom="4" prec="1"/>'
+        self.assertEqual(parse_iox_temperature_xml(xml_c, driver="CLITEMP"), 32.0)
+
+        xml_c_neg = '<property id="ST" value="-100" uom="4" prec="1"/>'
+        self.assertEqual(parse_iox_temperature_xml(xml_c_neg, driver="ST"), 14.0)
+
+        xml_k = '<property id="CLITEMP" value="27315" uom="26" prec="2"/>'
+        self.assertEqual(parse_iox_temperature_xml(xml_k, driver="CLITEMP"), 32.0)
+
+    def test_parse_insteon_uom_101(self):
+        xml_formatted = '<property id="CLITEMP" value="57" formatted="28.5°" uom="101"/>'
+        self.assertEqual(parse_iox_temperature_xml(xml_formatted, driver="CLITEMP"), 28.5)
+
+        xml_raw = '<property id="CLITEMP" value="57" uom="101"/>'
+        self.assertEqual(parse_iox_temperature_xml(xml_raw, driver="CLITEMP"), 28.5)
+
+    def test_auto_select_prefers_clitemp_over_non_numeric_st(self):
+        xml_multi = (
+            "<nodeInfo><node>"
+            '<property id="ST" value="1" formatted="Online" uom="25"/>'
+            '<property id="CLITEMP" value="264" formatted="26.4 F" uom="17" prec="1"/>'
+            "</node></nodeInfo>"
+        )
+        self.assertEqual(parse_iox_temperature_xml(xml_multi), 26.4)
+
+        xml_st_temp = (
+            "<nodeInfo><node>"
+            '<property id="ST" value="312" formatted="31.2°F" uom="17" prec="1"/>'
+            "</node></nodeInfo>"
+        )
+        self.assertEqual(parse_iox_temperature_xml(xml_st_temp), 31.2)
+
+    def test_error_cases(self):
+        with self.assertRaises(ValueError):
+            parse_iox_temperature_xml("")
+        with self.assertRaises(ValueError):
+            parse_iox_temperature_xml("<broken")
+        with self.assertRaises(ValueError):
+            parse_iox_temperature_xml(
+                '<property id="ST" value="1" formatted="Online" uom="25"/>',
+                driver="ST",
+            )
+        with self.assertRaises(ValueError):
+            parse_iox_temperature_xml(
+                '<property id="ST" value="30" formatted="30 F" uom="17"/>',
+                driver="CLITEMP",
+            )
+
+    def test_heat_tape_node_read_external_temperature(self):
+        mod = _load_heat_tape_module()
+        poly = _DummyPoly()
+        node = mod.HeatTapeNode(poly, "heattape", "heattape", "Roof Heat Tape Controller")
+
+        node.isy = _DummyISY(
+            valid=True,
+            response='<property id="CLITEMP" value="-50" formatted="-5.0 C" uom="4" prec="1"/>',
+        )
+        temp_f = node._read_external_temperature("n005_outside.CLITEMP")
+        self.assertEqual(temp_f, 23.0)
+        self.assertEqual(node.isy.requested_paths, ["/rest/status/n005_outside/CLITEMP"])
+        self.assertNotIn("isy_access", poly.Notices)
+
+        node.isy = _DummyISY(valid=False, unauthorized=True)
+        self.assertIsNone(node._read_external_temperature("n005_outside.CLITEMP"))
+        self.assertIn("isy_access", poly.Notices)
+
+        node.isy = _DummyISY(valid=True, response="<not-xml")
+        self.assertIsNone(node._read_external_temperature("n005_outside.CLITEMP"))
+        self.assertNotIn("isy_access", poly.Notices)
+
+    def test_heat_tape_node_resolve_coordinates_and_caching(self):
+        mod = _load_heat_tape_module()
+        poly = _DummyPoly()
+        node = mod.HeatTapeNode(poly, "heattape", "heattape", "Roof Heat Tape Controller")
+        from snow_balance import HeatTapeConfig
+
+        resolve_calls = []
+
+        def fake_resolve(zipcode="", city=""):
+            resolve_calls.append((zipcode, city))
+            if zipcode == "80424":
+                return {
+                    "latitude": 39.4817,
+                    "longitude": -106.0384,
+                    "label": "Breckenridge, Colorado, US",
+                }
+            return {
+                "latitude": 38.9399,
+                "longitude": -119.9772,
+                "label": "South Lake Tahoe, California, US",
+            }
+
+        orig_resolve = mod.resolve_location
+        mod.resolve_location = fake_resolve
+        try:
+            # Explicit lat/lon bypasses resolve_location
+            cfg_explicit = HeatTapeConfig.from_params(
+                {"zipcode": "96150", "latitude": "40.0", "longitude": "-120.0"}
+            )
+            self.assertEqual(node._resolve_coordinates(cfg_explicit), (40.0, -120.0))
+            self.assertEqual(resolve_calls, [])
+
+            # First zipcode/city call resolves and caches
+            cfg_zip = HeatTapeConfig.from_params({"zipcode": "96150", "city": "South Lake Tahoe, CA"})
+            self.assertEqual(node._resolve_coordinates(cfg_zip), (38.9399, -119.9772))
+            self.assertEqual(len(resolve_calls), 1)
+
+            # Second call with same zipcode/city uses cache
+            self.assertEqual(node._resolve_coordinates(cfg_zip), (38.9399, -119.9772))
+            self.assertEqual(len(resolve_calls), 1)
+
+            # Changing zipcode triggers new lookup
+            cfg_new = HeatTapeConfig.from_params({"zipcode": "80424", "city": "Breckenridge, CO"})
+            self.assertEqual(node._resolve_coordinates(cfg_new), (39.4817, -106.0384))
+            self.assertEqual(len(resolve_calls), 2)
+
+            # Missing all location parameters sets notice and returns None
+            cfg_empty = HeatTapeConfig.from_params({})
+            self.assertIsNone(node._resolve_coordinates(cfg_empty))
+            self.assertIn("location", poly.Notices)
+        finally:
+            mod.resolve_location = orig_resolve
+
+
+if __name__ == "__main__":
+    unittest.main()

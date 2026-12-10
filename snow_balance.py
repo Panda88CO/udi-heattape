@@ -6,15 +6,35 @@ import json
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
+from urllib.parse import urlencode
 
 LATENT_HEAT_WH_PER_SQFT_IN = 219.0
+GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
+
+US_STATE_ABBREVS = {
+    "AL": "Alabama", "AK": "Alaska", "AZ": "Arizona", "AR": "Arkansas",
+    "CA": "California", "CO": "Colorado", "CT": "Connecticut", "DE": "Delaware",
+    "DC": "District of Columbia", "FL": "Florida", "GA": "Georgia", "HI": "Hawaii",
+    "ID": "Idaho", "IL": "Illinois", "IN": "Indiana", "IA": "Iowa",
+    "KS": "Kansas", "KY": "Kentucky", "LA": "Louisiana", "ME": "Maine",
+    "MD": "Maryland", "MA": "Massachusetts", "MI": "Michigan", "MN": "Minnesota",
+    "MS": "Mississippi", "MO": "Missouri", "MT": "Montana", "NE": "Nebraska",
+    "NV": "Nevada", "NH": "New Hampshire", "NJ": "New Jersey", "NM": "New Mexico",
+    "NY": "New York", "NC": "North Carolina", "ND": "North Dakota", "OH": "Ohio",
+    "OK": "Oklahoma", "OR": "Oregon", "PA": "Pennsylvania", "RI": "Rhode Island",
+    "SC": "South Carolina", "SD": "South Dakota", "TN": "Tennessee", "TX": "Texas",
+    "UT": "Utah", "VT": "Vermont", "VA": "Virginia", "WA": "Washington",
+    "WV": "West Virginia", "WI": "Wisconsin", "WY": "Wyoming",
+}
 
 
 @dataclass
 class HeatTapeConfig:
-    latitude: float = 38.9399
-    longitude: float = -119.9772
+    zipcode: str = ""
+    city: str = ""
+    latitude: Optional[float] = 38.9399
+    longitude: Optional[float] = -119.9772
     cable_watts_per_ft: float = 6.0
     channel_width_ft: float = 0.5
     thermal_efficiency: float = 0.60
@@ -23,6 +43,7 @@ class HeatTapeConfig:
     temp_max_f: float = 36.0
     drain_buffer_hours: float = 1.5
     natural_melt_factor: float = 0.005
+    temp_sensor_node: str = ""
 
     @classmethod
     def from_params(cls, params: Dict[str, Any]) -> "HeatTapeConfig":
@@ -32,9 +53,23 @@ class HeatTapeConfig:
             except (TypeError, ValueError):
                 return default
 
+        def _opt_num(key: str) -> Optional[float]:
+            raw = params.get(key)
+            if raw is None:
+                return None
+            text = str(raw).strip()
+            if not text:
+                return None
+            try:
+                return float(text)
+            except (TypeError, ValueError):
+                return None
+
         return cls(
-            latitude=_num("latitude", 38.9399),
-            longitude=_num("longitude", -119.9772),
+            zipcode=str(params.get("zipcode") or "").strip(),
+            city=str(params.get("city") or "").strip(),
+            latitude=_opt_num("latitude"),
+            longitude=_opt_num("longitude"),
             cable_watts_per_ft=_num("cable_watts_per_ft", 6.0),
             channel_width_ft=_num("channel_width_ft", 0.5),
             thermal_efficiency=_num("thermal_efficiency", 0.60),
@@ -43,6 +78,7 @@ class HeatTapeConfig:
             temp_max_f=_num("temp_max_f", 36.0),
             drain_buffer_hours=_num("drain_buffer_hours", 1.5),
             natural_melt_factor=_num("natural_melt_factor", 0.005),
+            temp_sensor_node=str(params.get("temp_sensor_node") or "").strip(),
         )
 
 
@@ -54,6 +90,159 @@ def default_state() -> Dict[str, Any]:
         "tape_on": False,
         "drain_buffer_remaining_hrs": 0.0,
     }
+
+
+def _split_city_state(city_input: str) -> Tuple[str, Optional[str]]:
+    text = (city_input or "").strip()
+    if "," not in text:
+        return text, None
+    city_part, state_part = text.split(",", 1)
+    state_clean = state_part.strip()
+    return city_part.strip(), (state_clean or None)
+
+
+def _state_matches(result: Dict[str, Any], state_hint: str) -> bool:
+    hint = (state_hint or "").strip()
+    if not hint:
+        return False
+    targets = {hint.lower()}
+    expanded = US_STATE_ABBREVS.get(hint.upper())
+    if expanded:
+        targets.add(expanded.lower())
+
+    for field in ("admin1", "country", "country_code"):
+        val = str(result.get(field) or "").strip().lower()
+        if val and val in targets:
+            return True
+    return False
+
+
+def _city_matches(result: Dict[str, Any], city_name: str) -> int:
+    target = (city_name or "").strip().lower()
+    if not target:
+        return 0
+    candidate = str(result.get("name") or "").strip().lower()
+    if not candidate:
+        return 0
+    if candidate == target:
+        return 50
+    if target in candidate or candidate in target:
+        return 25
+    return 0
+
+
+def select_geocoding_result(
+    results: list,
+    zipcode: str = "",
+    city: str = "",
+    require_city_match: bool = False,
+) -> Optional[Dict[str, Any]]:
+    zip_clean = (zipcode or "").strip().lower()
+    city_name, state_hint = _split_city_state(city)
+
+    best_score = -1
+    best_result = None
+
+    for item in results or []:
+        if item.get("latitude") is None or item.get("longitude") is None:
+            continue
+
+        city_score = _city_matches(item, city_name) if city_name else 0
+        state_match = _state_matches(item, state_hint) if state_hint else False
+
+        if require_city_match:
+            if city_name and city_score == 0:
+                continue
+            if state_hint and not state_match:
+                continue
+
+        score = 0
+        if zip_clean:
+            postcodes = [str(p).strip().lower() for p in (item.get("postcodes") or [])]
+            if zip_clean in postcodes:
+                score += 100
+        score += city_score
+        if state_match:
+            score += 40
+
+        if score > best_score:
+            best_score = score
+            best_result = item
+
+    return best_result
+
+
+def fetch_open_meteo_geocoding(query: str, count: int = 10) -> list:
+    params = urlencode(
+        {
+            "name": query,
+            "count": count,
+            "language": "en",
+            "format": "json",
+        }
+    )
+    url = f"{GEOCODING_URL}?{params}"
+    req = urllib.request.Request(url, headers={"User-Agent": "UDI-HeatTape-PG3x/1.0"})
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+    return payload.get("results") or []
+
+
+def _format_geocoded_result(match: Dict[str, Any]) -> Dict[str, Any]:
+    label_parts = [
+        str(match.get(k)).strip()
+        for k in ("name", "admin1", "country_code")
+        if match.get(k)
+    ]
+    return {
+        "latitude": float(match["latitude"]),
+        "longitude": float(match["longitude"]),
+        "label": ", ".join(label_parts),
+    }
+
+
+def resolve_location(
+    zipcode: str = "",
+    city: str = "",
+    fetcher=fetch_open_meteo_geocoding,
+) -> Dict[str, Any]:
+    zip_clean = (zipcode or "").strip()
+    city_clean = (city or "").strip()
+    if not zip_clean and not city_clean:
+        raise ValueError("Provide a zipcode, city, or latitude/longitude.")
+
+    zip_results = []
+    if zip_clean:
+        zip_results = fetcher(zip_clean, 10)
+        if city_clean:
+            match = select_geocoding_result(
+                zip_results, zipcode=zip_clean, city=city_clean, require_city_match=True
+            )
+            if match is not None:
+                return _format_geocoded_result(match)
+        else:
+            match = select_geocoding_result(zip_results, zipcode=zip_clean)
+            if match is not None:
+                return _format_geocoded_result(match)
+
+    if city_clean:
+        city_part, _ = _split_city_state(city_clean)
+        if city_part:
+            city_results = fetcher(city_part, 10)
+            match = select_geocoding_result(
+                city_results, zipcode=zip_clean, city=city_clean, require_city_match=False
+            )
+            if match is not None:
+                return _format_geocoded_result(match)
+
+    if zip_clean and zip_results:
+        match = select_geocoding_result(zip_results, zipcode=zip_clean)
+        if match is not None:
+            return _format_geocoded_result(match)
+
+    raise ValueError(
+        f"Could not geocode location (zipcode='{zip_clean}', city='{city_clean}')."
+    )
 
 
 def fetch_open_meteo(lat: float, lon: float) -> Dict[str, Any]:
@@ -82,6 +271,7 @@ def step_snow_balance(
     hourly: Dict[str, list],
     cfg: HeatTapeConfig,
     now_utc: Optional[datetime] = None,
+    external_temp_f: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Advance the virtual snow balance up to now_utc and return updated metrics."""
     now_utc = now_utc or datetime.now(timezone.utc)
@@ -111,23 +301,28 @@ def step_snow_balance(
         hourly["snow_depth"],
     ):
         slot_dt = datetime.fromisoformat(ts_str).replace(tzinfo=timezone.utc)
+        effective_temp_f = (
+            external_temp_f
+            if (slot_dt == current_hour_dt and external_temp_f is not None)
+            else temp_f
+        )
 
         if slot_dt == current_hour_dt:
-            current_temp_f = temp_f
+            current_temp_f = effective_temp_f
             current_ground_depth_in = round((snow_depth_m or 0.0) * 39.3701, 2)
 
         if last_processed_dt < slot_dt <= current_hour_dt:
             state["channel_swe_in"] += (swe_mm or 0.0) / 25.4
 
-            if temp_f is not None and temp_f > 33.0:
-                state["channel_swe_in"] -= (temp_f - 33.0) * cfg.natural_melt_factor
+            if effective_temp_f is not None and effective_temp_f > 33.0:
+                state["channel_swe_in"] -= (effective_temp_f - 33.0) * cfg.natural_melt_factor
 
             if state["tape_on"]:
                 state["channel_swe_in"] -= melt_per_hr
 
             state["channel_swe_in"] = max(0.0, round(state["channel_swe_in"], 4))
 
-            if (snow_depth_m or 0.0) == 0.0 and (temp_f or 0.0) > 35.0:
+            if (snow_depth_m or 0.0) == 0.0 and (effective_temp_f or 0.0) > 35.0:
                 state["channel_swe_in"] = 0.0
 
             state["last_processed_hour"] = slot_dt.isoformat()

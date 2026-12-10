@@ -48,6 +48,7 @@ udi-heattape/
 ├── .gitignore
 ├── heat-tape.py                    # PG3x Polyglot v3x node server entry point
 ├── install.sh                      # PG3x dependency installer
+├── iox_sensor.py                   # Pure-Python IoX node spec & status XML temperature parser
 ├── requirements.txt                # udi_interface>=3.2.0
 ├── server.json                     # PG3x plugin manifest
 └── snow_balance.py                 # Pure-Python Open-Meteo & thermal balance engine
@@ -73,7 +74,12 @@ python3 -c "import json, glob, xml.etree.ElementTree as ET; json.load(open('serv
    ```
 2. **Install in eISY-UI / PG3x:**
    - Go to **eISY-UI → Plugins (PG3x) → Plugins Store → Add Custom Plugin** and paste `https://github.com/Panda88CO/udi-heattape`.
-   - Enter your `latitude`, `longitude`, and `cable_watts_per_ft` in **Configuration**, then restart the node server.
+   - In **Configuration**, enter your `zipcode` and `city` (for example `96150` and `South Lake Tahoe, CA`) along with `cable_watts_per_ft`, then restart the node server.
+     - Coordinates are resolved automatically via Open-Meteo's free Geocoding API (`https://geocoding-api.open-meteo.com/v1/search`) and cached in plugin state so lookups only run when `zipcode` or `city` changes.
+     - You can also set `latitude` and `longitude` explicitly as an override if you need exact rooftop coordinates (if both are provided, they take precedence over `zipcode`/`city`).
+   - *(Optional)* To use an outdoor temperature sensor node already in IoX instead of Open-Meteo's `temperature_2m`, set `temp_sensor_node` in **Configuration** and check **Allow Unrestricted ISY Access by Node Server**:
+     - Supported formats: `n005_outside.CLITEMP`, `ZW012_1:ST`, `1A 2B 3C 1.CLITEMP`, `${sys.node.n005_outside.CLITEMP}`, or just the node address (auto-selects `CLITEMP`, then numeric `ST`).
+     - Temperature units (`°F`, `°C`, `K`, and Insteon UOM `101`) are converted to `°F` automatically. If the IoX node is unreachable or unauthorized, the controller logs a warning and falls back to Open-Meteo `temperature_2m`.
 3. **Create IoX Programs:**
    - **Program 1 (ON):** If `'Roof Heat Tape Controller' is switched On` → `Set 'Roof Heat Tape Outlet' On`
    - **Program 2 (OFF):** If `'Roof Heat Tape Controller' is switched Off` → `Set 'Roof Heat Tape Outlet' Off`
