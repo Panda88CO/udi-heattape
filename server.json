@@ -1,0 +1,35 @@
+{
+  "name": "RoofHeatTape",
+  "docs": "https://github.com/Panda88CO/udi-heattape",
+  "type": "python3",
+  "executable": "heat-tape.py",
+  "install": "install.sh",
+  "description": "Tracks roof snow water equivalent (SWE) via Open-Meteo and controls heat tape runtime.",
+  "notice": "Configure latitude, longitude, and cable watts/ft in the Configuration tab after install.",
+  "shortPoll": "60",
+  "longPoll": "1800",
+  "logLevel": "INFO",
+  "profile_version": "1.0.0",
+  "customParams": {
+    "latitude": "38.9399",
+    "longitude": "-119.9772",
+    "cable_watts_per_ft": "6.0",
+    "channel_width_ft": "0.5",
+    "thermal_efficiency": "0.60",
+    "swe_trigger_in": "0.05",
+    "temp_min_f": "15.0",
+    "temp_max_f": "36.0",
+    "drain_buffer_hours": "1.5",
+    "natural_melt_factor": "0.005"
+  },
+  "credits": [
+    {
+      "title": "Roof Heat Tape Snow-Balance Node Server",
+      "author": "Custom Local Plugin",
+      "version": "1.0.0",
+      "date": "2026-12-06",
+      "source": "https://github.com/Panda88CO/udi-heattape",
+      "license": "MIT"
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "PG3x: Run Unit Tests",
+      "type": "shell",
+      "command": "python3",
+      "args": ["-m", "unittest", "discover", "-v", "-s", "tests"],
+      "group": { "kind": "test", "isDefault": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "PG3x: Validate server.json & Profile XMLs",
+      "type": "shell",
+      "command": "python3",
+      "args": [
+        "-c",
+        "import json, glob, xml.etree.ElementTree as ET; json.load(open('server.json')); [ET.parse(f) for f in glob.glob('profile/**/*.xml', recursive=True)]; print('All JSON and XML files valid!')"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "PG3x: Live Open-Meteo Dry Simulation",
+      "type": "shell",
+      "command": "python3",
+      "args": [
+        "-c",
+        "from snow_balance import *; cfg=HeatTapeConfig(); st=default_state(); w=fetch_open_meteo(cfg.latitude, cfg.longitude); print(step_snow_balance(st, w['hourly'], cfg))"
+      ],
+      "problemMatcher": []
+    }
+  ]
+}

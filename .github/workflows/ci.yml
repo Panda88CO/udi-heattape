@@ -1,0 +1,17 @@
+name: Validate PG3x Plugin
+
+on: [push, pull_request]
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Run snow-balance unit tests
+        run: python3 -m unittest discover -v -s tests
+      - name: Validate server.json and IoX profile XMLs
+        run: |
+          python3 -c "import json, glob, xml.etree.ElementTree as ET; json.load(open('server.json')); [ET.parse(f) for f in glob.glob('profile/**/*.xml', recursive=True)]"

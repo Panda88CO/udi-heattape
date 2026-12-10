@@ -1,0 +1,16 @@
+ND-HEATTAPE-NAME = Roof Heat Tape Controller
+ND-HEATTAPE-ICON = Weather
+
+ST-HT-ST-NAME = Heat Tape Demand
+ST-HT-GV0-NAME = Channel SWE
+ST-HT-GV1-NAME = Outdoor Temperature
+ST-HT-GV2-NAME = Est. Melt Time Left
+ST-HT-GV3-NAME = Drain Buffer Left
+ST-HT-GV4-NAME = Ground Snow Depth
+
+HT_ST-0 = Off
+HT_ST-1 = On
+
+CMD-HT-QUERY-NAME = Update Now
+CMD-HT-SEED_SNOW-NAME = Set Channel SWE (in)
+CMD-HT-RESET_SWE-NAME = Clear SWE to Zero
