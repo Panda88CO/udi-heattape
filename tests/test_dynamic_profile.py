@@ -119,7 +119,7 @@ class TestDynamicProfile(unittest.TestCase):
         self.assertEqual(set(accepts.keys()), set(node_cls.commands.keys()))
         self.assertEqual(
             accepts["SEED_SNOW"]["parameters"],
-            [{"id": "", "editor": "HT_INCHES", "property": "GV0", "optional": False}],
+            [{"id": "", "editor": "HT_INCHES", "init": "GV0", "optional": False}],
         )
 
     def test_validation_rejects_missing_driver_names_and_bad_editors(self):
@@ -156,6 +156,59 @@ class TestDynamicProfile(unittest.TestCase):
         node2.handle_addnode_done({"address": "heattape"})
         node2.start()
         self.assertEqual([c[0] for c in poly2.calls], ["updateJsonProfile"])
+
+        # Error response from PG3x sets 'profile' notice and allows retry
+        poly3 = _RecordingPoly()
+        poly3.updateJsonProfile = lambda profile, options=None: {
+            "error": True,
+            "message": "Validation failed",
+        }
+        node3 = mod.HeatTapeNode(poly3, "heattape", "heattape", "Roof Heat Tape Controller")
+        node3.start()
+        self.assertIn("profile", poly3.Notices)
+        self.assertIn("Validation failed", poly3.Notices["profile"])
+        self.assertFalse(node3._profile_loaded)
+
+    def test_parameter_handler_seeds_default_custom_params_without_loop(self):
+        from snow_balance import DEFAULT_CUSTOM_PARAMS
+
+        server_json_path = os.path.join(
+            os.path.dirname(os.path.dirname(__file__)), "server.json"
+        )
+        with open(server_json_path, encoding="utf-8") as f:
+            server_cfg = json.load(f)
+        self.assertEqual(
+            set(DEFAULT_CUSTOM_PARAMS.keys()),
+            set(server_cfg["customParams"].keys()),
+        )
+
+        mod = _load_heat_tape_module()
+        poly = _RecordingPoly()
+        node = mod.HeatTapeNode(poly, "heattape", "heattape", "Roof Heat Tape Controller")
+
+        # Empty/None params seeds all 16 defaults and sends customparams once
+        node.parameter_handler(None)
+        custom_sends = [c for c in poly.calls if c[0] == "send" and c[1] == "custom"]
+        self.assertEqual(len(custom_sends), 1)
+        saved = custom_sends[0][2]["set"][0]
+        self.assertEqual(saved["key"], "customparams")
+        self.assertEqual(saved["value"], DEFAULT_CUSTOM_PARAMS)
+
+        # Partial params preserves user values, fills missing defaults, and saves once
+        poly2 = _RecordingPoly()
+        node2 = mod.HeatTapeNode(poly2, "heattape", "heattape", "Roof Heat Tape Controller")
+        node2.parameter_handler({"zipcode": "96150", "city": "South Lake Tahoe, CA"})
+        custom_sends2 = [c for c in poly2.calls if c[0] == "send" and c[1] == "custom"]
+        self.assertEqual(len(custom_sends2), 1)
+        merged_saved = custom_sends2[0][2]["set"][0]["value"]
+        self.assertEqual(merged_saved["zipcode"], "96150")
+        self.assertEqual(merged_saved["city"], "South Lake Tahoe, CA")
+        self.assertEqual(merged_saved["cable_watts_per_ft"], "6.0")
+
+        # Re-delivering the full merged dict must NOT trigger another save (no loop)
+        node2.parameter_handler(merged_saved)
+        custom_sends2_after = [c for c in poly2.calls if c[0] == "send" and c[1] == "custom"]
+        self.assertEqual(len(custom_sends2_after), 1)
 
 
 if __name__ == "__main__":

@@ -170,7 +170,7 @@ def build_dynamic_profile(
                                 {
                                     "id": "",
                                     "editor": "HT_INCHES",
-                                    "property": "GV0",
+                                    "init": "GV0",
                                     "optional": False,
                                 }
                             ],

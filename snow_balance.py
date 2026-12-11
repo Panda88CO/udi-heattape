@@ -18,6 +18,25 @@ POWER_STATUS_HEATING = 2
 POWER_STATUS_FAULT_NO_LOAD = 3
 POWER_STATUS_ACTIVE_NO_DEMAND = 4
 
+DEFAULT_CUSTOM_PARAMS: Dict[str, str] = {
+    "zipcode": "",
+    "city": "",
+    "latitude": "",
+    "longitude": "",
+    "cable_watts_per_ft": "6.0",
+    "channel_width_ft": "0.5",
+    "thermal_efficiency": "0.60",
+    "swe_trigger_in": "0.05",
+    "temp_min_f": "15.0",
+    "temp_max_f": "36.0",
+    "drain_buffer_hours": "1.5",
+    "natural_melt_factor": "0.005",
+    "temp_sensor_node": "",
+    "power_sensor_node": "",
+    "cable_length_ft": "",
+    "power_on_threshold_w": "10.0",
+}
+
 US_STATE_ABBREVS = {
     "AL": "Alabama", "AK": "Alaska", "AZ": "Arizona", "AR": "Arkansas",
     "CA": "California", "CO": "Colorado", "CT": "Connecticut", "DE": "Delaware",

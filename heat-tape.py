@@ -16,6 +16,7 @@ from iox_sensor import (
     parse_iox_temperature_xml,
 )
 from snow_balance import (
+    DEFAULT_CUSTOM_PARAMS,
     POWER_STATUS_FAULT_NO_LOAD,
     HeatTapeConfig,
     default_state,
@@ -43,6 +44,7 @@ class HeatTapeNode(Node):
     def __init__(self, polyglot, primary, address, name):
         super().__init__(polyglot, primary, address, name)
         self.poly = polyglot
+        self.custom_params = Custom(polyglot, "customparams")
         self.custom_data = Custom(polyglot, "customdata")
         self._lock = threading.Lock()
         self.isy = None
@@ -71,7 +73,9 @@ class HeatTapeNode(Node):
 
         try:
             profile = build_dynamic_profile(self.drivers or DEFAULT_DRIVERS)
-            self.poly.updateJsonProfile(profile, {"waitResponse": True})
+            resp = self.poly.updateJsonProfile(profile, {"waitResponse": True})
+            if isinstance(resp, dict) and (resp.get("error") or resp.get("success") is False):
+                raise RuntimeError(resp.get("message", "Unknown profile error"))
             self._clear_notice("profile")
             LOGGER.info("Dynamic JSON profile updated (%s).", reason)
         except Exception as exc:
@@ -126,17 +130,27 @@ class HeatTapeNode(Node):
             notices.delete(key)
 
     def parameter_handler(self, params):
+        incoming = dict(params) if isinstance(params, dict) else {}
+        merged = dict(DEFAULT_CUSTOM_PARAMS)
+        merged.update(incoming)
+        missing_keys = [k for k in DEFAULT_CUSTOM_PARAMS if k not in incoming]
+
         with self._lock:
-            self.params = params or {}
+            self.custom_params.load(merged, save=bool(missing_keys))
+            self.params = merged
             self._params_loaded = True
             already_synced = self._initial_sync_done
             temp_spec = str(self.params.get("temp_sensor_node") or "").strip()
             power_spec = str(self.params.get("power_sensor_node") or "").strip()
+
+        if missing_keys:
+            LOGGER.info(f"Seeding default customParams keys: {', '.join(missing_keys)}")
+
         if temp_spec or power_spec:
             self._ensure_isy()
         else:
             self._clear_notice("isy_access")
-        if already_synced:
+        if already_synced and not missing_keys:
             self.evaluate_snow_balance(force_report=True)
         else:
             self._maybe_initial_sync()
