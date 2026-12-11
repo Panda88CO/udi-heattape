@@ -327,6 +327,33 @@ class TestSnowBalance(unittest.TestCase):
         self.assertFalse(res_manual["power_enable"])
         self.assertEqual(res_manual["power_status"], POWER_STATUS_ACTIVE_NO_DEMAND)
 
+    def test_temp_unit_display_fahrenheit_and_celsius(self):
+        now = datetime(2026, 12, 6, 14, 0, tzinfo=timezone.utc)
+        hourly = {
+            "time": ["2026-12-06T13:00", "2026-12-06T14:00"],
+            "temperature_2m": [23.0, 23.0],  # -5.0 C
+            "snowfall_water_equivalent": [0.0, 5.08],  # 0.20 in SWE
+            "snow_depth": [0.1, 0.2],
+        }
+
+        cfg_c = HeatTapeConfig.from_params({"temp_unit": "c"})
+        self.assertEqual(cfg_c.temp_unit, "C")
+        self.assertEqual(HeatTapeConfig.from_params({"temp_unit": "Celsius"}).temp_unit, "C")
+        self.assertEqual(HeatTapeConfig.from_params({"temp_unit": ""}).temp_unit, "F")
+
+        res_c = step_snow_balance(default_state(), hourly, cfg_c, now_utc=now)
+        self.assertTrue(res_c["desired_on"])
+        self.assertEqual(res_c["current_temp_f"], 23.0)
+        self.assertEqual(res_c["current_temp_display"], -5.0)
+        self.assertEqual(res_c["temp_uom"], 4)
+        self.assertEqual(res_c["temp_unit"], "C")
+
+        cfg_f = HeatTapeConfig.from_params({"temp_unit": "F"})
+        res_f = step_snow_balance(default_state(), hourly, cfg_f, now_utc=now)
+        self.assertEqual(res_f["current_temp_display"], 23.0)
+        self.assertEqual(res_f["temp_uom"], 17)
+        self.assertEqual(res_f["temp_unit"], "F")
+
 
 if __name__ == "__main__":
     unittest.main()

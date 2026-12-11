@@ -11,6 +11,7 @@ PG3x / eISY-UI node server for automating roof heat tape using Open-Meteo Snow W
 - `longitude` *(optional override)*: Decimal longitude (e.g., `-119.9772`).
 
 ### Thermal & Snow-Balance Model
+- `temp_unit` (default: `F`): Display unit for `Outdoor Temperature` (`GV1`) — `F` (°F) or `C` (°C). Threshold settings `temp_min_f`, `temp_max_f`, and `natural_melt_factor` remain in °F.
 - `cable_watts_per_ft` (default: `6.0`): Heat tape power rating in watts per linear foot.
 - `channel_width_ft` (default: `0.5`): Effective drainage channel width in feet.
 - `thermal_efficiency` (default: `0.60`): Fraction of cable heat absorbed by snow (`0.50`–`0.70`).

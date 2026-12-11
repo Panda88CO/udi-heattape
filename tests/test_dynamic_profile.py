@@ -122,6 +122,13 @@ class TestDynamicProfile(unittest.TestCase):
             [{"id": "", "editor": "HT_INCHES", "init": "GV0", "optional": False}],
         )
 
+        temp_ed = next(ed for ed in profile["editors"] if ed["id"] == "HT_TEMP_F")
+        self.assertEqual([r["uom"] for r in temp_ed["ranges"]], ["17", "4"])
+
+        profile_c = build_dynamic_profile(node_cls.drivers, temp_unit="C")
+        temp_ed_c = next(ed for ed in profile_c["editors"] if ed["id"] == "HT_TEMP_F")
+        self.assertEqual([r["uom"] for r in temp_ed_c["ranges"]], ["4", "17"])
+
     def test_validation_rejects_missing_driver_names_and_bad_editors(self):
         bad_drivers = [{"driver": "ST", "value": 0, "uom": 25}]
         with self.assertRaises(ValueError):

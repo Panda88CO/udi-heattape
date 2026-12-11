@@ -29,7 +29,14 @@ DEFAULT_DRIVERS: List[Dict[str, Any]] = [
 ]
 
 
-def _build_editors() -> List[Dict[str, Any]]:
+def _build_editors(temp_unit: str = "F") -> List[Dict[str, Any]]:
+    temp_f_range = {"uom": "17", "min": -60, "max": 130, "prec": 1}
+    temp_c_range = {"uom": "4", "min": -50, "max": 55, "prec": 1}
+    temp_ranges = (
+        [temp_c_range, temp_f_range]
+        if str(temp_unit or "").strip().upper().startswith("C")
+        else [temp_f_range, temp_c_range]
+    )
     return [
         {
             "id": "HT_STATE",
@@ -58,14 +65,7 @@ def _build_editors() -> List[Dict[str, Any]]:
         },
         {
             "id": "HT_TEMP_F",
-            "ranges": [
-                {
-                    "uom": "17",
-                    "min": -60,
-                    "max": 130,
-                    "prec": 1,
-                }
-            ],
+            "ranges": temp_ranges,
         },
         {
             "id": "HT_HOURS",
@@ -123,6 +123,7 @@ def _build_editors() -> List[Dict[str, Any]]:
 
 def build_dynamic_profile(
     drivers: Optional[List[Dict[str, Any]]] = None,
+    temp_unit: str = "F",
 ) -> Dict[str, Any]:
     """Build a PG3x Dynamic JSON Profile dictionary from driver definitions."""
     source_drivers = drivers if drivers is not None else DEFAULT_DRIVERS
@@ -149,7 +150,7 @@ def build_dynamic_profile(
             "nodedefs": ["*"],
             "linkdefs": ["*"],
         },
-        "editors": _build_editors(),
+        "editors": _build_editors(temp_unit=temp_unit),
         "nodedefs": [
             {
                 "id": "HEATTAPE",

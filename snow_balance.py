@@ -23,6 +23,7 @@ DEFAULT_CUSTOM_PARAMS: Dict[str, str] = {
     "city": "",
     "latitude": "",
     "longitude": "",
+    "temp_unit": "F",
     "cable_watts_per_ft": "6.0",
     "channel_width_ft": "0.5",
     "thermal_efficiency": "0.60",
@@ -54,12 +55,18 @@ US_STATE_ABBREVS = {
 }
 
 
+def normalize_temp_unit(raw: Any) -> str:
+    """Normalize a temperature unit setting to 'C' or 'F' (default 'F')."""
+    return "C" if str(raw or "").strip().upper().startswith("C") else "F"
+
+
 @dataclass
 class HeatTapeConfig:
     zipcode: str = ""
     city: str = ""
     latitude: Optional[float] = 38.9399
     longitude: Optional[float] = -119.9772
+    temp_unit: str = "F"
     cable_watts_per_ft: float = 6.0
     channel_width_ft: float = 0.5
     thermal_efficiency: float = 0.60
@@ -101,6 +108,7 @@ class HeatTapeConfig:
             city=str(params.get("city") or "").strip(),
             latitude=_opt_num("latitude"),
             longitude=_opt_num("longitude"),
+            temp_unit=normalize_temp_unit(params.get("temp_unit")),
             cable_watts_per_ft=_num("cable_watts_per_ft", 6.0),
             channel_width_ft=_num("channel_width_ft", 0.5),
             thermal_efficiency=_num("thermal_efficiency", 0.60),
@@ -419,11 +427,22 @@ def step_snow_balance(
     state["tape_on"] = desired_on
     state["last_run_utc"] = now_utc.isoformat()
 
+    temp_unit = normalize_temp_unit(cfg.temp_unit)
+    temp_uom = 4 if temp_unit == "C" else 17
+    display_temp = (
+        round((current_temp_f - 32.0) * 5.0 / 9.0, 1)
+        if temp_unit == "C"
+        else round(current_temp_f, 1)
+    )
+
     return {
         "desired_on": desired_on,
         "power_enable": power_enable,
         "channel_swe_in": round(swe, 3),
         "current_temp_f": round(current_temp_f, 1),
+        "current_temp_display": display_temp,
+        "temp_uom": temp_uom,
+        "temp_unit": temp_unit,
         "est_hours_left": est_hours_left,
         "drain_buffer_left": round(state["drain_buffer_remaining_hrs"], 1),
         "ground_depth_in": current_ground_depth_in,

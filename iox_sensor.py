@@ -21,6 +21,7 @@ def parse_iox_node_spec(spec: str) -> Tuple[str, Optional[str]]:
 
     if cleaned.startswith("${") and cleaned.endswith("}"):
         cleaned = cleaned[2:-1].strip()
+    cleaned = cleaned.strip("{}").strip()
 
     if cleaned.lower().startswith("sys.node."):
         cleaned = cleaned[9:].strip()

@@ -67,6 +67,10 @@ class TestIoxSensor(unittest.TestCase):
             ("n005_outside", "CLITEMP"),
         )
         self.assertEqual(
+            parse_iox_node_spec("n018_8b4c01000de723.ST}"),
+            ("n018_8b4c01000de723", "ST"),
+        )
+        self.assertEqual(
             parse_iox_node_spec("/rest/status/1A 2B 3C 1/CLITEMP"),
             ("1A 2B 3C 1", "CLITEMP"),
         )

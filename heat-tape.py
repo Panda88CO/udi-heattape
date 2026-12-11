@@ -74,9 +74,13 @@ class HeatTapeNode(Node):
             if self._profile_loaded:
                 return
             self._profile_loaded = True
+            temp_unit = HeatTapeConfig.from_params(self.params).temp_unit
 
         try:
-            profile = build_dynamic_profile(type(self).drivers or DEFAULT_DRIVERS)
+            profile = build_dynamic_profile(
+                type(self).drivers or DEFAULT_DRIVERS,
+                temp_unit=temp_unit,
+            )
             resp = self.poly.updateJsonProfile(profile, {"waitResponse": True})
             if isinstance(resp, dict) and (resp.get("error") or resp.get("success") is False):
                 raise RuntimeError(resp.get("message", "Unknown profile error"))
@@ -348,7 +352,7 @@ class HeatTapeNode(Node):
             desired_on = metrics["desired_on"]
             self.setDriver("ST", 1 if desired_on else 0)
             self.setDriver("GV0", metrics["channel_swe_in"])
-            self.setDriver("GV1", metrics["current_temp_f"])
+            self.setDriver("GV1", metrics["current_temp_display"], uom=metrics["temp_uom"])
             self.setDriver("GV2", metrics["est_hours_left"])
             self.setDriver("GV3", metrics["drain_buffer_left"])
             self.setDriver("GV4", metrics["ground_depth_in"])
@@ -375,7 +379,7 @@ class HeatTapeNode(Node):
             else "unmonitored"
         )
         LOGGER.info(
-            f"Temp={metrics['current_temp_f']}F ({temp_src}) | SWE={metrics['channel_swe_in']}in | "
+            f"Temp={metrics['current_temp_display']}{metrics['temp_unit']} ({temp_src}) | SWE={metrics['channel_swe_in']}in | "
             f"MeltLeft={metrics['est_hours_left']}h | Tape={'ON' if desired_on else 'OFF'} | "
             f"PowerEnable={'Enabled' if metrics['power_enable'] else 'Disabled'} | Power={power_desc}"
         )

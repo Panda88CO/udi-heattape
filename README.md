@@ -71,7 +71,7 @@ python3 -c "import json; from dynamic_profile import build_dynamic_profile, vali
    ```
 2. **Install in eISY-UI / PG3x (requires PG3x 3.4.5+ / IoX 6.0.6+ for Dynamic Profiles):**
    - Go to **eISY-UI → Plugins (PG3x) → Plugins Store → Add Custom Plugin** and paste `https://github.com/Panda88CO/udi-heattape`.
-   - In **Configuration**, enter your `zipcode` and `city` (for example `96150` and `South Lake Tahoe, CA`) along with `cable_watts_per_ft`, then restart the node server.
+   - In **Configuration**, enter your `zipcode` and `city` (for example `96150` and `South Lake Tahoe, CA`) along with `cable_watts_per_ft` and optional `temp_unit` (`F` or `C`, default `F` for `Outdoor Temperature` display; internal thresholds `temp_min_f`/`temp_max_f` remain in °F), then restart the node server.
      - Coordinates are resolved automatically via Open-Meteo's free Geocoding API (`https://geocoding-api.open-meteo.com/v1/search`) and cached in plugin state so lookups only run when `zipcode` or `city` changes.
      - You can also set `latitude` and `longitude` explicitly as an override if you need exact rooftop coordinates (if both are provided, they take precedence over `zipcode`/`city`).
    - *(Optional)* To use an outdoor temperature sensor node already in IoX instead of Open-Meteo's `temperature_2m`, set `temp_sensor_node` in **Configuration** and check **Allow Unrestricted ISY Access by Node Server**:
