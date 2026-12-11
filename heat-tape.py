@@ -43,6 +43,10 @@ class HeatTapeNode(Node):
 
     def __init__(self, polyglot, primary, address, name):
         super().__init__(polyglot, primary, address, name)
+        default_names = {d["driver"]: d["name"] for d in DEFAULT_DRIVERS}
+        for drv in self.drivers:
+            if not str(drv.get("name") or "").strip() and drv.get("driver") in default_names:
+                drv["name"] = default_names[drv["driver"]]
         self.poly = polyglot
         self.custom_params = Custom(polyglot, "customparams")
         self.custom_data = Custom(polyglot, "customdata")
@@ -72,7 +76,7 @@ class HeatTapeNode(Node):
             self._profile_loaded = True
 
         try:
-            profile = build_dynamic_profile(self.drivers or DEFAULT_DRIVERS)
+            profile = build_dynamic_profile(type(self).drivers or DEFAULT_DRIVERS)
             resp = self.poly.updateJsonProfile(profile, {"waitResponse": True})
             if isinstance(resp, dict) and (resp.get("error") or resp.get("success") is False):
                 raise RuntimeError(resp.get("message", "Unknown profile error"))

@@ -210,6 +210,29 @@ class TestDynamicProfile(unittest.TestCase):
         custom_sends2_after = [c for c in poly2.calls if c[0] == "send" and c[1] == "custom"]
         self.assertEqual(len(custom_sends2_after), 1)
 
+    def test_profile_load_ignores_pg3x_db_driver_name_none(self):
+        mod = _load_heat_tape_module()
+        poly = _RecordingPoly()
+        poly.db_getNodeDrivers = lambda addr: [
+            {"driver": "GV0", "value": "0", "uom": 105, "name": None},
+            {"driver": "ST", "value": "0", "uom": 25, "name": None},
+        ]
+        node = mod.HeatTapeNode(poly, "heattape", "heattape", "Roof Heat Tape Controller")
+        # Even if PG3x later overwrites instance drivers with name=None from getNsInfo
+        node.drivers = [
+            {"driver": d["driver"], "value": "0", "uom": d["uom"], "name": None}
+            for d in DEFAULT_DRIVERS
+        ]
+        poly.Notices["profile"] = "stale error"
+        node.start()
+
+        update_calls = [c for c in poly.calls if c[0] == "updateJsonProfile"]
+        self.assertEqual(len(update_calls), 1)
+        sent_props = update_calls[0][1]["nodedefs"][0]["properties"]
+        self.assertEqual(len(sent_props), 9)
+        self.assertTrue(all(str(p.get("name") or "").strip() for p in sent_props))
+        self.assertNotIn("profile", poly.Notices)
+
 
 if __name__ == "__main__":
     unittest.main()
