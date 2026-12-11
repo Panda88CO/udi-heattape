@@ -25,6 +25,7 @@ class _DummyNotices(dict):
 
 class _RecordingPoly:
     START = "START"
+    ADDNODEDONE = "ADDNODEDONE"
     CONFIGDONE = "CONFIGDONE"
     CUSTOMPARAMS = "CUSTOMPARAMS"
     CUSTOMDATA = "CUSTOMDATA"
@@ -135,23 +136,26 @@ class TestDynamicProfile(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_dynamic_profile(profile2, drivers=bad_drivers)
 
-    def test_bootstrap_updates_json_profile_before_add_node(self):
+    def test_bootstrap_updates_json_profile_once_across_start_and_addnode_done(self):
         mod = _load_heat_tape_module()
         poly = _RecordingPoly()
         node = mod.HeatTapeNode(poly, "heattape", "heattape", "Roof Heat Tape Controller")
 
+        # START loads the dynamic JSON profile once
         node.start()
-        self.assertTrue(poly.custom_docs_called)
-
-        node.config_done_handler()
-        node.config_done_handler()  # Second call must be a no-op
-        self.assertTrue(poly.done_event.wait(timeout=3.0))
+        node.handle_addnode_done({"address": "heattape"})
 
         call_names = [c[0] for c in poly.calls]
-        self.assertEqual(call_names, ["updateJsonProfile", "addNode"])
+        self.assertEqual(call_names, ["updateJsonProfile"])
         self.assertEqual(poly.calls[0][2], {"waitResponse": True})
-        self.assertEqual(poly.calls[1][1], "heattape")
         self.assertNotIn("profile", poly.Notices)
+
+        # If ADDNODEDONE arrives first (or start had not loaded yet), it loads once
+        poly2 = _RecordingPoly()
+        node2 = mod.HeatTapeNode(poly2, "heattape", "heattape", "Roof Heat Tape Controller")
+        node2.handle_addnode_done({"address": "heattape"})
+        node2.start()
+        self.assertEqual([c[0] for c in poly2.calls], ["updateJsonProfile"])
 
 
 if __name__ == "__main__":

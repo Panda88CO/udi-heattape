@@ -1,1 +1,2 @@
 udi_interface>=3.4.5
+requests>=2.31.0

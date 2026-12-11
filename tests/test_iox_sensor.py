@@ -24,6 +24,7 @@ class _DummyNotices(dict):
 
 class _DummyPoly:
     START = "START"
+    ADDNODEDONE = "ADDNODEDONE"
     CONFIGDONE = "CONFIGDONE"
     CUSTOMPARAMS = "CUSTOMPARAMS"
     CUSTOMDATA = "CUSTOMDATA"

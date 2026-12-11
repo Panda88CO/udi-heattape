@@ -49,47 +49,65 @@ class HeatTapeNode(Node):
         self.params = {}
         self.state = default_state()
         self._started = False
-        self._bootstrapped = False
+        self._profile_loaded = False
+        self._config_done = False
+        self._node_added = False
         self._data_loaded = False
         self._params_loaded = False
         self._initial_sync_done = False
 
         self.poly.subscribe(self.poly.START, self.start, address)
+        self.poly.subscribe(self.poly.ADDNODEDONE, self.handle_addnode_done)
         self.poly.subscribe(self.poly.CONFIGDONE, self.config_done_handler)
         self.poly.subscribe(self.poly.CUSTOMPARAMS, self.parameter_handler)
         self.poly.subscribe(self.poly.CUSTOMDATA, self.data_handler)
         self.poly.subscribe(self.poly.POLL, self.poll)
 
-    def config_done_handler(self):
+    def _maybe_load_profile(self, reason: str = ""):
         with self._lock:
-            if self._bootstrapped:
+            if self._profile_loaded:
                 return
-            self._bootstrapped = True
+            self._profile_loaded = True
 
-        threading.Thread(
-            target=self._bootstrap_dynamic_profile_and_node,
-            name="DynamicProfileBootstrap",
-            daemon=True,
-        ).start()
-
-    def _bootstrap_dynamic_profile_and_node(self):
         try:
             profile = build_dynamic_profile(self.drivers or DEFAULT_DRIVERS)
             self.poly.updateJsonProfile(profile, {"waitResponse": True})
             self._clear_notice("profile")
-            LOGGER.info("Dynamic JSON profile updated successfully.")
+            LOGGER.info("Dynamic JSON profile updated (%s).", reason)
         except Exception as exc:
+            with self._lock:
+                self._profile_loaded = False
             msg = f"Dynamic JSON profile update failed (requires PG3x 3.4.5+ / IoX 6.0.6+): {exc}"
             LOGGER.error(msg)
             self._set_notice("profile", msg)
 
-        self.poly.addNode(self)
-
     def start(self):
-        self.poly.setCustomParamsDoc()
+        LOGGER.info("HeatTapeNode start received")
+        self._maybe_load_profile("START")
         with self._lock:
             self._started = True
         self._maybe_initial_sync()
+
+    def handle_addnode_done(self, node):
+        node_addr = getattr(node, "address", None)
+        if node_addr is None and isinstance(node, dict):
+            node_addr = node.get("address")
+        if node_addr == self.address:
+            LOGGER.info("ADDNODEDONE received for controller node")
+            with self._lock:
+                self._node_added = True
+            self._maybe_load_profile("ADDNODEDONE")
+            self._maybe_initial_sync()
+
+    def config_done_handler(self):
+        LOGGER.info("CONFIGDONE received")
+        with self._lock:
+            self._config_done = True
+        threading.Thread(
+            target=self._maybe_initial_sync,
+            name="ConfigDoneInitialSync",
+            daemon=True,
+        ).start()
 
     def _ensure_isy(self):
         with self._lock:
@@ -111,13 +129,17 @@ class HeatTapeNode(Node):
         with self._lock:
             self.params = params or {}
             self._params_loaded = True
+            already_synced = self._initial_sync_done
             temp_spec = str(self.params.get("temp_sensor_node") or "").strip()
             power_spec = str(self.params.get("power_sensor_node") or "").strip()
         if temp_spec or power_spec:
             self._ensure_isy()
         else:
             self._clear_notice("isy_access")
-        self._maybe_initial_sync()
+        if already_synced:
+            self.evaluate_snow_balance(force_report=True)
+        else:
+            self._maybe_initial_sync()
 
     def data_handler(self, data):
         with self._lock:
@@ -132,10 +154,10 @@ class HeatTapeNode(Node):
 
     def _maybe_initial_sync(self):
         with self._lock:
-            if (
-                not (self._started and self._params_loaded and self._data_loaded)
-                or self._initial_sync_done
-            ):
+            ready_for_sync = self._started and (
+                (self._params_loaded and self._data_loaded) or self._config_done
+            )
+            if not ready_for_sync or self._initial_sync_done:
                 return
             self._initial_sync_done = True
         self.evaluate_snow_balance(force_report=True)
@@ -369,10 +391,12 @@ class HeatTapeNode(Node):
 
 if __name__ == "__main__":
     try:
-        polyglot = Interface([HeatTapeNode])
+        polyglot = Interface([])
         polyglot.start({"version": "1.0.0", "requestId": True})
-        HeatTapeNode(polyglot, "heattape", "heattape", "Roof Heat Tape Controller")
+        polyglot.setCustomParamsDoc()
+        node = HeatTapeNode(polyglot, "heattape", "heattape", "Roof Heat Tape Controller")
         polyglot.ready()
+        polyglot.addNode(node, rename=True)
         polyglot.runForever()
     except (KeyboardInterrupt, SystemExit):
         sys.exit(0)

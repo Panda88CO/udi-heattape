@@ -6,8 +6,8 @@
   "install": "install.sh",
   "description": "Tracks roof snow water equivalent (SWE) via Open-Meteo and controls heat tape runtime.",
   "notice": "Configure zipcode and city (or latitude/longitude) and cable_watts_per_ft in the Configuration tab after install.",
-  "shortPoll": "60",
-  "longPoll": "1800",
+  "shortPoll": 60,
+  "longPoll": 1800,
   "logLevel": "INFO",
   "customParams": {
     "zipcode": "",
