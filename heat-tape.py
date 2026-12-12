@@ -3,6 +3,7 @@
 Universal Devices PG3x Node Server for Roof Heat Tape Snow-Balance Control.
 """
 
+import os
 import sys
 import threading
 import time
@@ -14,6 +15,13 @@ from iox_sensor import (
     parse_iox_node_spec,
     parse_iox_power_xml,
     parse_iox_temperature_xml,
+)
+from param_logger import (
+    ParameterLogger,
+    build_config_record,
+    build_error_record,
+    build_evaluation_record,
+    config_to_dict,
 )
 from snow_balance import (
     DEFAULT_CUSTOM_PARAMS,
@@ -61,6 +69,8 @@ class HeatTapeNode(Node):
         self._data_loaded = False
         self._params_loaded = False
         self._initial_sync_done = False
+        self.param_logger = ParameterLogger(base_dir=os.path.dirname(os.path.abspath(__file__)))
+        self._last_logged_config = None
 
         self.poly.subscribe(self.poly.START, self.start, address)
         self.poly.subscribe(self.poly.ADDNODEDONE, self.handle_addnode_done)
@@ -137,12 +147,28 @@ class HeatTapeNode(Node):
         if notices is not None and key in notices:
             notices.delete(key)
 
+    def _write_param_log(self, cfg: HeatTapeConfig, record: dict):
+        if not cfg.param_log_enabled:
+            return
+        try:
+            self.param_logger.write_record(
+                record,
+                log_file=cfg.param_log_file,
+                enabled=cfg.param_log_enabled,
+            )
+        except Exception as exc:
+            LOGGER.warning(
+                f"Failed to write parameter log '{cfg.param_log_file}': {exc}"
+            )
+
     def parameter_handler(self, params):
         incoming = dict(params) if isinstance(params, dict) else {}
         merged = dict(DEFAULT_CUSTOM_PARAMS)
         merged.update(incoming)
         missing_keys = [k for k in DEFAULT_CUSTOM_PARAMS if k not in incoming]
 
+        should_log_config = False
+        cfg = None
         with self._lock:
             self.custom_params.load(merged, save=bool(missing_keys))
             self.params = merged
@@ -150,6 +176,12 @@ class HeatTapeNode(Node):
             already_synced = self._initial_sync_done
             temp_spec = str(self.params.get("temp_sensor_node") or "").strip()
             power_spec = str(self.params.get("power_sensor_node") or "").strip()
+            if already_synced and not missing_keys:
+                cfg = HeatTapeConfig.from_params(merged)
+                cfg_dict = config_to_dict(cfg)
+                if cfg_dict != self._last_logged_config:
+                    self._last_logged_config = cfg_dict
+                    should_log_config = True
 
         if missing_keys:
             LOGGER.info(f"Seeding default customParams keys: {', '.join(missing_keys)}")
@@ -159,7 +191,11 @@ class HeatTapeNode(Node):
         else:
             self._clear_notice("isy_access")
         if already_synced and not missing_keys:
-            self.evaluate_snow_balance(force_report=True)
+            if should_log_config and cfg is not None:
+                self._write_param_log(
+                    cfg, build_config_record(cfg, trigger="config_change")
+                )
+            self.evaluate_snow_balance(force_report=True, trigger="config_change")
         else:
             self._maybe_initial_sync()
 
@@ -182,11 +218,11 @@ class HeatTapeNode(Node):
             if not ready_for_sync or self._initial_sync_done:
                 return
             self._initial_sync_done = True
-        self.evaluate_snow_balance(force_report=True)
+        self.evaluate_snow_balance(force_report=True, trigger="startup")
 
     def poll(self, pollflag):
         if pollflag == "longPoll":
-            self.evaluate_snow_balance(force_report=False)
+            self.evaluate_snow_balance(force_report=False, trigger="long_poll")
 
     def _fetch_iox_status_xml(
         self, sensor_spec: str, param_name: str
@@ -311,18 +347,36 @@ class HeatTapeNode(Node):
         self._set_notice("location", msg)
         return None
 
-    def evaluate_snow_balance(self, force_report: bool = False):
+    def evaluate_snow_balance(self, force_report: bool = False, trigger: str = "poll"):
         with self._lock:
             cfg = HeatTapeConfig.from_params(self.params)
 
         coords = self._resolve_coordinates(cfg)
         if coords is None:
+            self._write_param_log(
+                cfg,
+                build_error_record(
+                    stage="location",
+                    message="No location configured or location resolution failed.",
+                    trigger=trigger,
+                    cfg=cfg,
+                ),
+            )
             return
 
         try:
             weather = fetch_open_meteo(coords[0], coords[1])
         except Exception as exc:
             LOGGER.error(f"Open-Meteo fetch failed: {exc}")
+            self._write_param_log(
+                cfg,
+                build_error_record(
+                    stage="weather_fetch",
+                    message=str(exc),
+                    trigger=trigger,
+                    cfg=cfg,
+                ),
+            )
             return
 
         external_temp_f = None
@@ -345,23 +399,40 @@ class HeatTapeNode(Node):
                 )
             except Exception as exc:
                 LOGGER.error(f"Snow balance calculation error: {exc}")
-                return
+                location_label = None
+                metrics = None
+                calc_exc = exc
+            else:
+                calc_exc = None
+                self._save_state()
+                location_label = self.state.get("resolved_label")
+                self._last_logged_config = config_to_dict(cfg)
 
-            self._save_state()
+                desired_on = metrics["desired_on"]
+                self.setDriver("ST", 1 if desired_on else 0)
+                self.setDriver("GV0", metrics["channel_swe_in"])
+                self.setDriver("GV1", metrics["current_temp_display"], uom=metrics["temp_uom"])
+                self.setDriver("GV2", metrics["est_hours_left"])
+                self.setDriver("GV3", metrics["drain_buffer_left"])
+                self.setDriver("GV4", metrics["ground_depth_in"])
+                self.setDriver("GV5", 1 if metrics["power_enable"] else 0)
+                self.setDriver("GV6", metrics["measured_power_w"])
+                self.setDriver("GV7", metrics["power_status"])
 
-            desired_on = metrics["desired_on"]
-            self.setDriver("ST", 1 if desired_on else 0)
-            self.setDriver("GV0", metrics["channel_swe_in"])
-            self.setDriver("GV1", metrics["current_temp_display"], uom=metrics["temp_uom"])
-            self.setDriver("GV2", metrics["est_hours_left"])
-            self.setDriver("GV3", metrics["drain_buffer_left"])
-            self.setDriver("GV4", metrics["ground_depth_in"])
-            self.setDriver("GV5", 1 if metrics["power_enable"] else 0)
-            self.setDriver("GV6", metrics["measured_power_w"])
-            self.setDriver("GV7", metrics["power_status"])
+                if desired_on != prev_on or force_report:
+                    self.reportCmd("DON" if desired_on else "DOF")
 
-            if desired_on != prev_on or force_report:
-                self.reportCmd("DON" if desired_on else "DOF")
+        if metrics is None:
+            self._write_param_log(
+                cfg,
+                build_error_record(
+                    stage="snow_balance",
+                    message=str(calc_exc),
+                    trigger=trigger,
+                    cfg=cfg,
+                ),
+            )
+            return
 
         if metrics["power_status"] == POWER_STATUS_FAULT_NO_LOAD:
             self._set_notice(
@@ -383,9 +454,21 @@ class HeatTapeNode(Node):
             f"MeltLeft={metrics['est_hours_left']}h | Tape={'ON' if desired_on else 'OFF'} | "
             f"PowerEnable={'Enabled' if metrics['power_enable'] else 'Disabled'} | Power={power_desc}"
         )
+        self._write_param_log(
+            cfg,
+            build_evaluation_record(
+                metrics=metrics,
+                cfg=cfg,
+                trigger=trigger,
+                coords=coords,
+                location_label=location_label,
+                external_temp_f=external_temp_f,
+                measured_power_w=measured_power_w,
+            ),
+        )
 
     def cmd_query(self, command):
-        self.evaluate_snow_balance(force_report=True)
+        self.evaluate_snow_balance(force_report=True, trigger="query")
 
     def cmd_seed_snow(self, command):
         val = float(command.get("value", 0.0))
@@ -393,7 +476,7 @@ class HeatTapeNode(Node):
             self.state["channel_swe_in"] = max(0.0, round(val, 4))
             self._save_state()
             self.setDriver("GV0", self.state["channel_swe_in"])
-        self.evaluate_snow_balance(force_report=True)
+        self.evaluate_snow_balance(force_report=True, trigger="seed_snow")
 
     def cmd_reset_swe(self, command):
         with self._lock:
@@ -402,7 +485,7 @@ class HeatTapeNode(Node):
             self._save_state()
             self.setDriver("GV0", 0.0)
             self.setDriver("GV3", 0.0)
-        self.evaluate_snow_balance(force_report=True)
+        self.evaluate_snow_balance(force_report=True, trigger="reset_swe")
 
     commands = {
         "QUERY": cmd_query,

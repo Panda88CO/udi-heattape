@@ -29,6 +29,10 @@ PG3x / eISY-UI node server for automating roof heat tape using Open-Meteo Snow W
 - `cable_length_ft` *(optional)*: Total heat tape length in feet. When set alongside `power_sensor_node`, live `measured_watts / cable_length_ft` is used for melt calculations instead of `cable_watts_per_ft`.
 - `power_on_threshold_w` (default: `10.0`): Minimum measured Watts considered active heating.
 
+### Parameter Monitoring Log
+- `param_log_enabled` (default: `true`): Enables writing structured parameter snapshots on evaluations, configuration changes, and errors.
+- `param_log_file` (default: `logs/parameters.jsonl`): Path to the JSON Lines (`.jsonl`) log file (relative to the node server directory unless an absolute path is given). Rotates automatically at 5 MB with up to 3 backup files (`.1`–`.3`) and records `evaluation`, `config`, and `error` events.
+
 ## Polling & IoX Programs
 - `shortPoll` (default: `60`): Heartbeat interval (seconds).
 - `longPoll` (default: `1800`): Open-Meteo & IoX sensor evaluation interval (seconds).

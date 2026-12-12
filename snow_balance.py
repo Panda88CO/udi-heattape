@@ -18,6 +18,16 @@ POWER_STATUS_HEATING = 2
 POWER_STATUS_FAULT_NO_LOAD = 3
 POWER_STATUS_ACTIVE_NO_DEMAND = 4
 
+POWER_STATUS_LABELS: Dict[int, str] = {
+    POWER_STATUS_UNMONITORED: "Not Monitored",
+    POWER_STATUS_OFF: "Off",
+    POWER_STATUS_HEATING: "Heating",
+    POWER_STATUS_FAULT_NO_LOAD: "Fault (No Load)",
+    POWER_STATUS_ACTIVE_NO_DEMAND: "Active (No Demand)",
+}
+
+DEFAULT_PARAM_LOG_FILE = "logs/parameters.jsonl"
+
 DEFAULT_CUSTOM_PARAMS: Dict[str, str] = {
     "zipcode": "",
     "city": "",
@@ -36,6 +46,8 @@ DEFAULT_CUSTOM_PARAMS: Dict[str, str] = {
     "power_sensor_node": "",
     "cable_length_ft": "",
     "power_on_threshold_w": "10.0",
+    "param_log_enabled": "true",
+    "param_log_file": DEFAULT_PARAM_LOG_FILE,
 }
 
 US_STATE_ABBREVS = {
@@ -60,6 +72,20 @@ def normalize_temp_unit(raw: Any) -> str:
     return "C" if str(raw or "").strip().upper().startswith("C") else "F"
 
 
+def parse_bool(raw: Any, default: bool = True) -> bool:
+    """Parse a boolean-like config value ('true'/'1'/'yes'/'on' vs 'false'/'0'/'no'/'off')."""
+    if isinstance(raw, bool):
+        return raw
+    if raw is None:
+        return default
+    text = str(raw).strip().lower()
+    if text in ("1", "true", "yes", "on", "y"):
+        return True
+    if text in ("0", "false", "no", "off", "n"):
+        return False
+    return default
+
+
 @dataclass
 class HeatTapeConfig:
     zipcode: str = ""
@@ -79,6 +105,8 @@ class HeatTapeConfig:
     power_sensor_node: str = ""
     cable_length_ft: Optional[float] = None
     power_on_threshold_w: float = 10.0
+    param_log_enabled: bool = True
+    param_log_file: str = DEFAULT_PARAM_LOG_FILE
 
     @classmethod
     def from_params(cls, params: Dict[str, Any]) -> "HeatTapeConfig":
@@ -121,6 +149,8 @@ class HeatTapeConfig:
             power_sensor_node=str(params.get("power_sensor_node") or "").strip(),
             cable_length_ft=cable_length_ft,
             power_on_threshold_w=max(0.0, _num("power_on_threshold_w", 10.0)),
+            param_log_enabled=parse_bool(params.get("param_log_enabled"), default=True),
+            param_log_file=str(params.get("param_log_file") or "").strip() or DEFAULT_PARAM_LOG_FILE,
         )
 
 
@@ -353,7 +383,13 @@ def step_snow_balance(
     )
 
     current_temp_f: Optional[float] = None
+    open_meteo_temp_f: Optional[float] = None
+    current_hour_swe_in = 0.0
     current_ground_depth_in = 0.0
+    incoming_swe_in = 0.0
+    natural_melt_in = 0.0
+    cable_melt_in = 0.0
+    hours_processed = 0
 
     for ts_str, temp_f, swe_mm, snow_depth_m in zip(
         hourly["time"],
@@ -370,15 +406,23 @@ def step_snow_balance(
 
         if slot_dt == current_hour_dt:
             current_temp_f = effective_temp_f
+            open_meteo_temp_f = temp_f
+            current_hour_swe_in = round((swe_mm or 0.0) / 25.4, 4)
             current_ground_depth_in = round((snow_depth_m or 0.0) * 39.3701, 2)
 
         if last_processed_dt < slot_dt <= current_hour_dt:
-            state["channel_swe_in"] += (swe_mm or 0.0) / 25.4
+            hours_processed += 1
+            slot_swe_in = (swe_mm or 0.0) / 25.4
+            incoming_swe_in += slot_swe_in
+            state["channel_swe_in"] += slot_swe_in
 
             if effective_temp_f is not None and effective_temp_f > 33.0:
-                state["channel_swe_in"] -= (effective_temp_f - 33.0) * cfg.natural_melt_factor
+                slot_natural_melt = (effective_temp_f - 33.0) * cfg.natural_melt_factor
+                natural_melt_in += slot_natural_melt
+                state["channel_swe_in"] -= slot_natural_melt
 
             if heating_active:
+                cable_melt_in += melt_per_hr
                 state["channel_swe_in"] -= melt_per_hr
 
             state["channel_swe_in"] = max(0.0, round(state["channel_swe_in"], 4))
@@ -448,5 +492,16 @@ def step_snow_balance(
         "ground_depth_in": current_ground_depth_in,
         "measured_power_w": round(measured_power_w, 1) if measured_power_w is not None else 0.0,
         "power_status": power_status,
+        "power_status_label": POWER_STATUS_LABELS.get(power_status, str(power_status)),
         "effective_watts_per_ft": round(active_watts_per_ft, 2),
+        "open_meteo_temp_f": round(open_meteo_temp_f, 1) if open_meteo_temp_f is not None else None,
+        "in_temp_window": in_temp_window,
+        "heating_active": heating_active,
+        "incoming_swe_in": round(incoming_swe_in, 4),
+        "current_hour_swe_in": current_hour_swe_in,
+        "natural_melt_in": round(natural_melt_in, 4),
+        "cable_melt_in": round(cable_melt_in, 4),
+        "melt_rate_in_hr": round(melt_per_hr, 4),
+        "hours_processed": hours_processed,
+        "elapsed_hrs": round(elapsed_hrs, 3),
     }

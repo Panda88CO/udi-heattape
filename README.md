@@ -42,10 +42,12 @@ udi-heattape/
 ├── .vscode/                        # Test Explorer, debug config, and validation tasks
 ├── tests/                          # Offline snow-balance, IoX sensor, and dynamic profile tests
 ├── .gitignore
+├── LICENSE                         # MIT License
 ├── dynamic_profile.py              # PG3x Dynamic JSON Profile builder and validator
 ├── heat-tape.py                    # PG3x Polyglot v3x node server entry point
 ├── install.sh                      # PG3x dependency installer
 ├── iox_sensor.py                   # Pure-Python IoX node spec & status XML temperature parser
+├── param_logger.py                 # Pure-Python JSON Lines parameter monitor & rotating logger
 ├── requirements.txt                # udi_interface>=3.4.5
 ├── server.json                     # PG3x plugin manifest
 └── snow_balance.py                 # Pure-Python Open-Meteo & thermal balance engine
@@ -81,6 +83,7 @@ python3 -c "import json; from dynamic_profile import build_dynamic_profile, vali
      - `power_on_threshold_w` (default `10.0` W) determines whether the tape is actively drawing power. When monitored, cable melt is only subtracted when measured power confirms heating is active, preventing phantom melting if a GFCI trips (`Power Status` = `Fault (No Load)`).
      - `cable_length_ft` *(optional)*: when set alongside `power_sensor_node`, live `measured_watts / cable_length_ft` is used for the melt rate instead of the static `cable_watts_per_ft`.
      - Exposed power drivers: `Power Enable` (`GV5`: `Disabled`/`Enabled`), `Measured Power` (`GV6`: W), and `Power Status` (`GV7`: `Not Monitored`, `Off`, `Heating`, `Fault (No Load)`, `Active (No Demand)`).
+    - *(Optional)* **Parameter Monitoring Log:** Enabled by default (`param_log_enabled=true`), writing structured JSON Lines snapshots to `logs/parameters.jsonl` (configurable via `param_log_file`) with automatic size rotation (5 MB × 3 backups) for tracking temperatures, SWE, melt rates, power status, driver outputs, config changes, and fetch errors.
 3. **Create IoX Programs:**
    - **Using `DON` / `DOF` triggers:**
      - **Program 1 (ON):** If `'Roof Heat Tape Controller' is switched On` → `Set 'Roof Heat Tape Outlet' On`

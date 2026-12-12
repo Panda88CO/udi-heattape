@@ -354,6 +354,47 @@ class TestSnowBalance(unittest.TestCase):
         self.assertEqual(res_f["temp_uom"], 17)
         self.assertEqual(res_f["temp_unit"], "F")
 
+    def test_step_snow_balance_observability_metrics(self):
+        now = datetime(2026, 12, 6, 14, 0, tzinfo=timezone.utc)
+        cfg = HeatTapeConfig.from_params(
+            {
+                "power_sensor_node": "ZW015_1.CPW",
+                "cable_length_ft": "100",
+            }
+        )
+        state = default_state()
+        state["channel_swe_in"] = 0.20
+        state["tape_on"] = True
+        state["last_processed_hour"] = "2026-12-06T13:00:00+00:00"
+        state["last_run_utc"] = "2026-12-06T13:30:00+00:00"
+
+        hourly = {
+            "time": ["2026-12-06T14:00"],
+            "temperature_2m": [35.0],
+            "snowfall_water_equivalent": [2.54],  # 0.10 in SWE
+            "snow_depth": [0.2],
+        }
+        res = step_snow_balance(
+            state,
+            hourly,
+            cfg,
+            now_utc=now,
+            external_temp_f=34.0,
+            measured_power_w=800.0,
+        )
+        self.assertEqual(res["open_meteo_temp_f"], 35.0)
+        self.assertEqual(res["current_temp_f"], 34.0)
+        self.assertTrue(res["in_temp_window"])
+        self.assertTrue(res["heating_active"])
+        self.assertAlmostEqual(res["incoming_swe_in"], 0.1, places=4)
+        self.assertAlmostEqual(res["current_hour_swe_in"], 0.1, places=4)
+        self.assertAlmostEqual(res["natural_melt_in"], 0.005, places=4)
+        self.assertAlmostEqual(res["cable_melt_in"], res["melt_rate_in_hr"], places=4)
+        self.assertGreater(res["melt_rate_in_hr"], 0.0)
+        self.assertEqual(res["hours_processed"], 1)
+        self.assertEqual(res["elapsed_hrs"], 0.5)
+        self.assertEqual(res["power_status_label"], "Heating")
+
 
 if __name__ == "__main__":
     unittest.main()
