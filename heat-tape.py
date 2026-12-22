@@ -64,6 +64,7 @@ class HeatTapeNode(Node):
         self.state = default_state()
         self._started = False
         self._profile_loaded = False
+        self._profile_temp_unit = None
         self._config_done = False
         self._node_added = False
         self._data_loaded = False
@@ -81,10 +82,11 @@ class HeatTapeNode(Node):
 
     def _maybe_load_profile(self, reason: str = ""):
         with self._lock:
-            if self._profile_loaded:
+            temp_unit = HeatTapeConfig.from_params(self.params).temp_unit
+            if self._profile_loaded and self._profile_temp_unit == temp_unit:
                 return
             self._profile_loaded = True
-            temp_unit = HeatTapeConfig.from_params(self.params).temp_unit
+            self._profile_temp_unit = temp_unit
 
         try:
             profile = build_dynamic_profile(
@@ -99,6 +101,7 @@ class HeatTapeNode(Node):
         except Exception as exc:
             with self._lock:
                 self._profile_loaded = False
+                self._profile_temp_unit = None
             msg = f"Dynamic JSON profile update failed (requires PG3x 3.4.5+ / IoX 6.0.6+): {exc}"
             LOGGER.error(msg)
             self._set_notice("profile", msg)
@@ -176,6 +179,10 @@ class HeatTapeNode(Node):
             already_synced = self._initial_sync_done
             temp_spec = str(self.params.get("temp_sensor_node") or "").strip()
             power_spec = str(self.params.get("power_sensor_node") or "").strip()
+            new_temp_unit = HeatTapeConfig.from_params(merged).temp_unit
+            needs_profile_refresh = (
+                self._profile_loaded and self._profile_temp_unit != new_temp_unit
+            )
             if already_synced and not missing_keys:
                 cfg = HeatTapeConfig.from_params(merged)
                 cfg_dict = config_to_dict(cfg)
@@ -185,6 +192,9 @@ class HeatTapeNode(Node):
 
         if missing_keys:
             LOGGER.info(f"Seeding default customParams keys: {', '.join(missing_keys)}")
+
+        if needs_profile_refresh:
+            self._maybe_load_profile("CUSTOMPARAMS")
 
         if temp_spec or power_spec:
             self._ensure_isy()
@@ -494,14 +504,20 @@ class HeatTapeNode(Node):
     }
 
 
+def bootstrap_node(polyglot, node: HeatTapeNode) -> None:
+    """Push the dynamic JSON profile before registering the node with PG3x."""
+    node._maybe_load_profile("INIT")
+    polyglot.ready()
+    polyglot.addNode(node, rename=True)
+
+
 if __name__ == "__main__":
     try:
         polyglot = Interface([])
         polyglot.start({"version": "1.0.0", "requestId": True})
         polyglot.setCustomParamsDoc()
         node = HeatTapeNode(polyglot, "heattape", "heattape", "Roof Heat Tape Controller")
-        polyglot.ready()
-        polyglot.addNode(node, rename=True)
+        bootstrap_node(polyglot, node)
         polyglot.runForever()
     except (KeyboardInterrupt, SystemExit):
         sys.exit(0)

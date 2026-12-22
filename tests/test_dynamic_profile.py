@@ -57,7 +57,10 @@ class _RecordingPoly:
         self.calls.append(("updateJsonProfile", profile, options))
         return {"success": True}
 
-    def addNode(self, node):
+    def ready(self):
+        self.calls.append(("ready",))
+
+    def addNode(self, node, rename=False):
         self.calls.append(("addNode", node.address))
         self.done_event.set()
 
@@ -239,6 +242,32 @@ class TestDynamicProfile(unittest.TestCase):
         self.assertEqual(len(sent_props), 9)
         self.assertTrue(all(str(p.get("name") or "").strip() for p in sent_props))
         self.assertNotIn("profile", poly.Notices)
+
+    def test_bootstrap_node_updates_profile_before_ready_and_addnode(self):
+        mod = _load_heat_tape_module()
+        poly = _RecordingPoly()
+        node = mod.HeatTapeNode(poly, "heattape", "heattape", "Roof Heat Tape Controller")
+
+        mod.bootstrap_node(poly, node)
+        self.assertEqual(
+            [c[0] for c in poly.calls],
+            ["updateJsonProfile", "ready", "addNode"],
+        )
+
+        # Subsequent START and ADDNODEDONE do not reload the profile with the same temp_unit
+        node.start()
+        node.handle_addnode_done({"address": "heattape"})
+        update_calls = [c for c in poly.calls if c[0] == "updateJsonProfile"]
+        self.assertEqual(len(update_calls), 1)
+
+        # Changing temp_unit reloads the dynamic profile with Celsius first
+        node.parameter_handler({"temp_unit": "C"})
+        update_calls = [c for c in poly.calls if c[0] == "updateJsonProfile"]
+        self.assertEqual(len(update_calls), 2)
+        temp_ed = next(
+            ed for ed in update_calls[1][1]["editors"] if ed["id"] == "HT_TEMP_F"
+        )
+        self.assertEqual([r["uom"] for r in temp_ed["ranges"]], ["4", "17"])
 
 
 if __name__ == "__main__":
