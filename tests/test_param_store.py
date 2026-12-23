@@ -116,6 +116,7 @@ class _DummyPoly:
     CUSTOMPARAMS = "CUSTOMPARAMS"
     CUSTOMDATA = "CUSTOMDATA"
     POLL = "POLL"
+    ISY = "ISY"
 
     def __init__(self):
         self.Notices = _DummyNotices()

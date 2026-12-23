@@ -38,7 +38,6 @@ $$\text{Melt Time (hours)} = \frac{\text{SWE}_{\text{inches}} \times W_{\text{ef
 
 ```text
 udi-heattape/
-├── .github/workflows/ci.yml        # Validates Python tests, server.json, and dynamic profile on push
 ├── .vscode/                        # Test Explorer, debug config, and validation tasks
 ├── tests/                          # Offline snow-balance, IoX sensor, and dynamic profile tests
 ├── .gitignore

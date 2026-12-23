@@ -1,8 +1,10 @@
 import importlib.util
 import json
 import os
+import sys
 import tempfile
 import threading
+import types
 import unittest
 from dynamic_profile import (
     DEFAULT_DRIVERS,
@@ -12,12 +14,92 @@ from dynamic_profile import (
 from param_store import ParamStore
 
 
+def _make_udi_stub_module():
+    mod = types.ModuleType("udi_interface")
+
+    class Custom:
+        def __init__(self, poly, key):
+            self.poly = poly
+            self.key = key
+            self.data = {}
+
+        def load(self, data, save=False):
+            self.data = dict(data or {})
+            if save:
+                self.poly.send(
+                    {"set": [{"key": self.key, "value": self.data}]},
+                    "custom",
+                )
+
+    class Node:
+        def __init__(self, poly, primary, address, name):
+            self.poly = poly
+            self.primary = primary
+            self.address = address
+            self.name = name
+            self.drivers = [dict(d) for d in getattr(type(self), "drivers", [])]
+
+        def setDriver(self, driver, value, uom=None):
+            pass
+
+        def reportCmd(self, cmd):
+            pass
+
+    class ISY:
+        def __init__(self, poly):
+            self.valid = False
+            self.unauthorized = False
+
+        def cmd(self, path):
+            return ""
+
+    class Interface:
+        def __init__(self, *args, **kwargs):
+            pass
+
+    class _Logger:
+        def info(self, *args, **kwargs):
+            pass
+
+        def warning(self, *args, **kwargs):
+            pass
+
+        def error(self, *args, **kwargs):
+            pass
+
+        def debug(self, *args, **kwargs):
+            pass
+
+    mod.Custom = Custom
+    mod.Node = Node
+    mod.ISY = ISY
+    mod.Interface = Interface
+    mod.LOGGER = _Logger()
+    return mod
+
+
 def _load_heat_tape_module():
     path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "heat-tape.py")
-    spec = importlib.util.spec_from_file_location("heat_tape_dyn_mod", path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    had_udi = "udi_interface" in sys.modules
+    orig_udi = sys.modules.get("udi_interface")
+    inserted_stub = False
+    try:
+        if not had_udi:
+            try:
+                import udi_interface  # noqa: F401
+            except ImportError:
+                sys.modules["udi_interface"] = _make_udi_stub_module()
+                inserted_stub = True
+
+        spec = importlib.util.spec_from_file_location("heat_tape_dyn_mod", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    finally:
+        if inserted_stub:
+            sys.modules.pop("udi_interface", None)
+        elif had_udi:
+            sys.modules["udi_interface"] = orig_udi
 
 
 class _DummyNotices(dict):
