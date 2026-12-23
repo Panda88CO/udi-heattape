@@ -23,6 +23,11 @@ from param_logger import (
     build_evaluation_record,
     config_to_dict,
 )
+from param_store import (
+    ParamStore,
+    is_default_or_empty_params,
+    sanitize_saved_params,
+)
 from snow_balance import (
     DEFAULT_CUSTOM_PARAMS,
     POWER_STATUS_FAULT_NO_LOAD,
@@ -70,7 +75,9 @@ class HeatTapeNode(Node):
         self._data_loaded = False
         self._params_loaded = False
         self._initial_sync_done = False
-        self.param_logger = ParameterLogger(base_dir=os.path.dirname(os.path.abspath(__file__)))
+        plugin_dir = os.path.dirname(os.path.abspath(__file__))
+        self.param_logger = ParameterLogger(base_dir=plugin_dir)
+        self.param_store = ParamStore(plugin_dir=plugin_dir)
         self._last_logged_config = None
 
         self.poly.subscribe(self.poly.START, self.start, address)
@@ -164,34 +171,83 @@ class HeatTapeNode(Node):
                 f"Failed to write parameter log '{cfg.param_log_file}': {exc}"
             )
 
+    def _save_params_backup(self, params: dict) -> None:
+        try:
+            self.param_store.save(params)
+        except Exception as exc:
+            LOGGER.warning(
+                f"Failed to save customParams backup '{self.param_store.backup_path}': {exc}"
+            )
+
+    def _load_saved_params_backup(self) -> Tuple[Optional[dict], Optional[str]]:
+        with self._lock:
+            saved = sanitize_saved_params(self.state.get("saved_custom_params"))
+        if saved and not is_default_or_empty_params(saved):
+            return saved, "customdata"
+        saved = self.param_store.load()
+        if saved and not is_default_or_empty_params(saved):
+            return saved, self.param_store.backup_path
+        return None, None
+
     def parameter_handler(self, params):
         incoming = dict(params) if isinstance(params, dict) else {}
-        merged = dict(DEFAULT_CUSTOM_PARAMS)
-        merged.update(incoming)
+        with self._lock:
+            is_initial = not self._params_loaded
+
+        restored = False
+        restore_source = None
+        if is_initial and is_default_or_empty_params(incoming):
+            saved_backup, restore_source = self._load_saved_params_backup()
+            if saved_backup:
+                merged = dict(DEFAULT_CUSTOM_PARAMS)
+                merged.update(saved_backup)
+                restored = True
+            else:
+                merged = dict(DEFAULT_CUSTOM_PARAMS)
+                merged.update(incoming)
+        else:
+            merged = dict(DEFAULT_CUSTOM_PARAMS)
+            merged.update(incoming)
+
         missing_keys = [k for k in DEFAULT_CUSTOM_PARAMS if k not in incoming]
+        needs_pg3_save = bool(missing_keys) or (restored and merged != incoming)
 
         should_log_config = False
+        should_save_state = False
         cfg = None
         with self._lock:
-            self.custom_params.load(merged, save=bool(missing_keys))
+            self.custom_params.load(merged, save=needs_pg3_save)
             self.params = merged
             self._params_loaded = True
             already_synced = self._initial_sync_done
+            data_loaded = self._data_loaded
+            should_persist_backup = (not is_default_or_empty_params(merged)) or (not is_initial)
+            if should_persist_backup and data_loaded:
+                if self.state.get("saved_custom_params") != merged:
+                    self.state["saved_custom_params"] = dict(merged)
+                    should_save_state = True
             temp_spec = str(self.params.get("temp_sensor_node") or "").strip()
             power_spec = str(self.params.get("power_sensor_node") or "").strip()
             new_temp_unit = HeatTapeConfig.from_params(merged).temp_unit
             needs_profile_refresh = (
                 self._profile_loaded and self._profile_temp_unit != new_temp_unit
             )
-            if already_synced and not missing_keys:
+            if already_synced and not needs_pg3_save:
                 cfg = HeatTapeConfig.from_params(merged)
                 cfg_dict = config_to_dict(cfg)
                 if cfg_dict != self._last_logged_config:
                     self._last_logged_config = cfg_dict
                     should_log_config = True
+            if should_save_state:
+                self._save_state()
 
-        if missing_keys:
+        if restored:
+            LOGGER.info(f"Restored saved customParams from {restore_source}")
+        elif missing_keys:
             LOGGER.info(f"Seeding default customParams keys: {', '.join(missing_keys)}")
+
+        if should_persist_backup:
+            self._save_params_backup(merged)
 
         if needs_profile_refresh:
             self._maybe_load_profile("CUSTOMPARAMS")
@@ -200,7 +256,7 @@ class HeatTapeNode(Node):
             self._ensure_isy()
         else:
             self._clear_notice("isy_access")
-        if already_synced and not missing_keys:
+        if already_synced and not needs_pg3_save:
             if should_log_config and cfg is not None:
                 self._write_param_log(
                     cfg, build_config_record(cfg, trigger="config_change")
@@ -210,11 +266,43 @@ class HeatTapeNode(Node):
             self._maybe_initial_sync()
 
     def data_handler(self, data):
+        restored_from_data = None
+        needs_profile_refresh = False
+        temp_spec = ""
+        power_spec = ""
         with self._lock:
             if data:
                 self.custom_data.load(data)
                 self.state.update(data)
             self._data_loaded = True
+            saved_from_data = sanitize_saved_params(self.state.get("saved_custom_params"))
+            if (
+                saved_from_data
+                and not is_default_or_empty_params(saved_from_data)
+                and self._params_loaded
+                and is_default_or_empty_params(self.params)
+            ):
+                restored_merged = dict(DEFAULT_CUSTOM_PARAMS)
+                restored_merged.update(saved_from_data)
+                self.custom_params.load(restored_merged, save=True)
+                self.params = restored_merged
+                temp_spec = str(restored_merged.get("temp_sensor_node") or "").strip()
+                power_spec = str(restored_merged.get("power_sensor_node") or "").strip()
+                new_temp_unit = HeatTapeConfig.from_params(restored_merged).temp_unit
+                needs_profile_refresh = (
+                    self._profile_loaded and self._profile_temp_unit != new_temp_unit
+                )
+                restored_from_data = restored_merged
+
+        if restored_from_data:
+            LOGGER.info("Restored saved customParams from customdata")
+            self._save_params_backup(restored_from_data)
+            if needs_profile_refresh:
+                self._maybe_load_profile("CUSTOMDATA")
+            if temp_spec or power_spec:
+                self._ensure_isy()
+            else:
+                self._clear_notice("isy_access")
         self._maybe_initial_sync()
 
     def _save_state(self):
@@ -414,6 +502,8 @@ class HeatTapeNode(Node):
                 calc_exc = exc
             else:
                 calc_exc = None
+                if self.params and not is_default_or_empty_params(self.params):
+                    self.state["saved_custom_params"] = dict(self.params)
                 self._save_state()
                 location_label = self.state.get("resolved_label")
                 self._last_logged_config = config_to_dict(cfg)

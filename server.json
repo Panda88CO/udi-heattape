@@ -9,27 +9,6 @@
   "shortPoll": 60,
   "longPoll": 1800,
   "logLevel": "INFO",
-  "customParams": {
-    "zipcode": "",
-    "city": "",
-    "latitude": "",
-    "longitude": "",
-    "temp_unit": "F",
-    "cable_watts_per_ft": "6.0",
-    "channel_width_ft": "0.5",
-    "thermal_efficiency": "0.60",
-    "swe_trigger_in": "0.05",
-    "temp_min_f": "15.0",
-    "temp_max_f": "36.0",
-    "drain_buffer_hours": "1.5",
-    "natural_melt_factor": "0.005",
-    "temp_sensor_node": "",
-    "power_sensor_node": "",
-    "cable_length_ft": "",
-    "power_on_threshold_w": "10.0",
-    "param_log_enabled": "true",
-    "param_log_file": "logs/parameters.jsonl"
-  },
   "credits": [
     {
       "title": "Roof Heat Tape Snow-Balance Node Server",

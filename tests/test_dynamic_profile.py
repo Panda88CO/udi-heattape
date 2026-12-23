@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import os
+import tempfile
 import threading
 import unittest
 from dynamic_profile import (
@@ -8,6 +9,7 @@ from dynamic_profile import (
     build_dynamic_profile,
     validate_dynamic_profile,
 )
+from param_store import ParamStore
 
 
 def _load_heat_tape_module():
@@ -187,38 +189,38 @@ class TestDynamicProfile(unittest.TestCase):
         )
         with open(server_json_path, encoding="utf-8") as f:
             server_cfg = json.load(f)
-        self.assertEqual(
-            set(DEFAULT_CUSTOM_PARAMS.keys()),
-            set(server_cfg["customParams"].keys()),
-        )
+        self.assertNotIn("customParams", server_cfg)
 
         mod = _load_heat_tape_module()
-        poly = _RecordingPoly()
-        node = mod.HeatTapeNode(poly, "heattape", "heattape", "Roof Heat Tape Controller")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            poly = _RecordingPoly()
+            node = mod.HeatTapeNode(poly, "heattape", "heattape", "Roof Heat Tape Controller")
+            node.param_store = ParamStore(backup_path=os.path.join(tmpdir, "b1.json"))
 
-        # Empty/None params seeds all 16 defaults and sends customparams once
-        node.parameter_handler(None)
-        custom_sends = [c for c in poly.calls if c[0] == "send" and c[1] == "custom"]
-        self.assertEqual(len(custom_sends), 1)
-        saved = custom_sends[0][2]["set"][0]
-        self.assertEqual(saved["key"], "customparams")
-        self.assertEqual(saved["value"], DEFAULT_CUSTOM_PARAMS)
+            # Empty/None params seeds all defaults and sends customparams once
+            node.parameter_handler(None)
+            custom_sends = [c for c in poly.calls if c[0] == "send" and c[1] == "custom"]
+            self.assertEqual(len(custom_sends), 1)
+            saved = custom_sends[0][2]["set"][0]
+            self.assertEqual(saved["key"], "customparams")
+            self.assertEqual(saved["value"], DEFAULT_CUSTOM_PARAMS)
 
-        # Partial params preserves user values, fills missing defaults, and saves once
-        poly2 = _RecordingPoly()
-        node2 = mod.HeatTapeNode(poly2, "heattape", "heattape", "Roof Heat Tape Controller")
-        node2.parameter_handler({"zipcode": "96150", "city": "South Lake Tahoe, CA"})
-        custom_sends2 = [c for c in poly2.calls if c[0] == "send" and c[1] == "custom"]
-        self.assertEqual(len(custom_sends2), 1)
-        merged_saved = custom_sends2[0][2]["set"][0]["value"]
-        self.assertEqual(merged_saved["zipcode"], "96150")
-        self.assertEqual(merged_saved["city"], "South Lake Tahoe, CA")
-        self.assertEqual(merged_saved["cable_watts_per_ft"], "6.0")
+            # Partial params preserves user values, fills missing defaults, and saves once
+            poly2 = _RecordingPoly()
+            node2 = mod.HeatTapeNode(poly2, "heattape", "heattape", "Roof Heat Tape Controller")
+            node2.param_store = ParamStore(backup_path=os.path.join(tmpdir, "b2.json"))
+            node2.parameter_handler({"zipcode": "96150", "city": "South Lake Tahoe, CA"})
+            custom_sends2 = [c for c in poly2.calls if c[0] == "send" and c[1] == "custom"]
+            self.assertEqual(len(custom_sends2), 1)
+            merged_saved = custom_sends2[0][2]["set"][0]["value"]
+            self.assertEqual(merged_saved["zipcode"], "96150")
+            self.assertEqual(merged_saved["city"], "South Lake Tahoe, CA")
+            self.assertEqual(merged_saved["cable_watts_per_ft"], "6.0")
 
-        # Re-delivering the full merged dict must NOT trigger another save (no loop)
-        node2.parameter_handler(merged_saved)
-        custom_sends2_after = [c for c in poly2.calls if c[0] == "send" and c[1] == "custom"]
-        self.assertEqual(len(custom_sends2_after), 1)
+            # Re-delivering the full merged dict must NOT trigger another save (no loop)
+            node2.parameter_handler(merged_saved)
+            custom_sends2_after = [c for c in poly2.calls if c[0] == "send" and c[1] == "custom"]
+            self.assertEqual(len(custom_sends2_after), 1)
 
     def test_profile_load_ignores_pg3x_db_driver_name_none(self):
         mod = _load_heat_tape_module()
@@ -245,29 +247,31 @@ class TestDynamicProfile(unittest.TestCase):
 
     def test_bootstrap_node_updates_profile_before_ready_and_addnode(self):
         mod = _load_heat_tape_module()
-        poly = _RecordingPoly()
-        node = mod.HeatTapeNode(poly, "heattape", "heattape", "Roof Heat Tape Controller")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            poly = _RecordingPoly()
+            node = mod.HeatTapeNode(poly, "heattape", "heattape", "Roof Heat Tape Controller")
+            node.param_store = ParamStore(backup_path=os.path.join(tmpdir, "backup.json"))
 
-        mod.bootstrap_node(poly, node)
-        self.assertEqual(
-            [c[0] for c in poly.calls],
-            ["updateJsonProfile", "ready", "addNode"],
-        )
+            mod.bootstrap_node(poly, node)
+            self.assertEqual(
+                [c[0] for c in poly.calls],
+                ["updateJsonProfile", "ready", "addNode"],
+            )
 
-        # Subsequent START and ADDNODEDONE do not reload the profile with the same temp_unit
-        node.start()
-        node.handle_addnode_done({"address": "heattape"})
-        update_calls = [c for c in poly.calls if c[0] == "updateJsonProfile"]
-        self.assertEqual(len(update_calls), 1)
+            # Subsequent START and ADDNODEDONE do not reload the profile with the same temp_unit
+            node.start()
+            node.handle_addnode_done({"address": "heattape"})
+            update_calls = [c for c in poly.calls if c[0] == "updateJsonProfile"]
+            self.assertEqual(len(update_calls), 1)
 
-        # Changing temp_unit reloads the dynamic profile with Celsius first
-        node.parameter_handler({"temp_unit": "C"})
-        update_calls = [c for c in poly.calls if c[0] == "updateJsonProfile"]
-        self.assertEqual(len(update_calls), 2)
-        temp_ed = next(
-            ed for ed in update_calls[1][1]["editors"] if ed["id"] == "HT_TEMP_F"
-        )
-        self.assertEqual([r["uom"] for r in temp_ed["ranges"]], ["4", "17"])
+            # Changing temp_unit reloads the dynamic profile with Celsius first
+            node.parameter_handler({"temp_unit": "C"})
+            update_calls = [c for c in poly.calls if c[0] == "updateJsonProfile"]
+            self.assertEqual(len(update_calls), 2)
+            temp_ed = next(
+                ed for ed in update_calls[1][1]["editors"] if ed["id"] == "HT_TEMP_F"
+            )
+            self.assertEqual([r["uom"] for r in temp_ed["ranges"]], ["4", "17"])
 
 
 if __name__ == "__main__":

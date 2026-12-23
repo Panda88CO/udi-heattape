@@ -14,6 +14,7 @@ from param_logger import (
     build_evaluation_record,
     config_to_dict,
 )
+from param_store import ParamStore
 from snow_balance import (
     DEFAULT_PARAM_LOG_FILE,
     POWER_STATUS_HEATING,
@@ -308,6 +309,9 @@ class TestParamLogger(unittest.TestCase):
             log_path = os.path.join(tmpdir, "params.jsonl")
             poly = _DummyPoly()
             node = mod.HeatTapeNode(poly, "heattape", "heattape", "Roof Heat Tape Controller")
+            node.param_store = ParamStore(
+                backup_path=os.path.join(tmpdir, "params_backup.json")
+            )
 
             hourly_payload = {
                 "hourly": {
