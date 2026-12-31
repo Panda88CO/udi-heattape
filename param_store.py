@@ -9,7 +9,7 @@ import threading
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
-from snow_balance import DEFAULT_CUSTOM_PARAMS
+from snow_balance import DEFAULT_CUSTOM_PARAMS, DEPRECATED_CUSTOM_PARAMS
 
 DEFAULT_BACKUP_DIR_NAME = ".udi-heattape"
 ENV_BACKUP_FILE = "HEATTAPE_PARAM_BACKUP_FILE"
@@ -42,7 +42,7 @@ def sanitize_saved_params(raw: Any) -> Optional[Dict[str, str]]:
     cleaned: Dict[str, str] = {}
     for key, val in raw.items():
         key_str = str(key).strip()
-        if not key_str:
+        if not key_str or key_str in DEPRECATED_CUSTOM_PARAMS:
             continue
         cleaned[key_str] = "" if val is None else str(val)
     return cleaned or None
@@ -53,6 +53,8 @@ def is_default_or_empty_params(params: Optional[Dict[str, Any]]) -> bool:
     if not params:
         return True
     for key, val in params.items():
+        if key in DEPRECATED_CUSTOM_PARAMS:
+            continue
         if key not in DEFAULT_CUSTOM_PARAMS:
             if str(val or "").strip():
                 return False

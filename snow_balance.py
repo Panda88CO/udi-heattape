@@ -27,6 +27,7 @@ POWER_STATUS_LABELS: Dict[int, str] = {
 }
 
 DEFAULT_PARAM_LOG_FILE = "logs/parameters.jsonl"
+DEPRECATED_CUSTOM_PARAMS = ("param_log_enabled", "param_log_file")
 
 DEFAULT_CUSTOM_PARAMS: Dict[str, str] = {
     "zipcode": "",
@@ -47,8 +48,6 @@ DEFAULT_CUSTOM_PARAMS: Dict[str, str] = {
     "cable_length_ft": "",
     "power_on_threshold_w": "10.0",
     "power_report_delay_sec": "30",
-    "param_log_enabled": "true",
-    "param_log_file": DEFAULT_PARAM_LOG_FILE,
 }
 
 US_STATE_ABBREVS = {
@@ -107,7 +106,7 @@ class HeatTapeConfig:
     cable_length_ft: Optional[float] = None
     power_on_threshold_w: float = 10.0
     power_report_delay_sec: float = 30.0
-    param_log_enabled: bool = True
+    param_log_enabled: bool = False
     param_log_file: str = DEFAULT_PARAM_LOG_FILE
 
     @classmethod
@@ -152,7 +151,7 @@ class HeatTapeConfig:
             cable_length_ft=cable_length_ft,
             power_on_threshold_w=max(0.0, _num("power_on_threshold_w", 10.0)),
             power_report_delay_sec=max(0.0, _num("power_report_delay_sec", 30.0)),
-            param_log_enabled=parse_bool(params.get("param_log_enabled"), default=True),
+            param_log_enabled=parse_bool(params.get("param_log_enabled"), default=False),
             param_log_file=str(params.get("param_log_file") or "").strip() or DEFAULT_PARAM_LOG_FILE,
         )
 

@@ -30,10 +30,6 @@ PG3x / eISY-UI node server for automating roof heat tape using Open-Meteo Snow W
 - `power_on_threshold_w` (default: `10.0`): Minimum measured Watts considered active heating.
 - `power_report_delay_sec` (default: `30`): Seconds to wait after a `Heat Tape Demand` (`ST`) On/Off transition before re-reading `power_sensor_node` and updating `Measured Power` (`GV6`) and `Power Status` (`GV7`) (set to `0` to disable).
 
-### Parameter Monitoring Log
-- `param_log_enabled` (default: `true`): Enables writing structured parameter snapshots on evaluations, configuration changes, and errors.
-- `param_log_file` (default: `logs/parameters.jsonl`): Path to the JSON Lines (`.jsonl`) log file (relative to the node server directory unless an absolute path is given). Rotates automatically at 5 MB with up to 3 backup files (`.1`–`.3`) and records `evaluation`, `config`, and `error` events.
-
 ### Configuration Persistence Across Reinstalls
 - `server.json` intentionally omits `customParams` so PG3x reinstalls in the same slot do not overwrite existing settings with defaults.
 - Active configuration parameters are also automatically backed up per slot to `~/.udi-heattape/<slot>_params.json` (override with `HEATTAPE_PARAM_BACKUP_FILE`) and to PG3x `customdata`, and automatically restored if a reinstall in the same slot starts with empty or default-only parameters.

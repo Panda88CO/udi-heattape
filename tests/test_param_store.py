@@ -172,13 +172,25 @@ class TestParamStore(unittest.TestCase):
         self.assertIsNone(sanitize_saved_params({}))
         self.assertIsNone(sanitize_saved_params({"   ": "val"}))
         self.assertEqual(
-            sanitize_saved_params({"zipcode": 96150, "city": None, "  ": "drop"}),
+            sanitize_saved_params(
+                {
+                    "zipcode": 96150,
+                    "city": None,
+                    "  ": "drop",
+                    "param_log_enabled": "true",
+                    "param_log_file": "logs/parameters.jsonl",
+                }
+            ),
             {"zipcode": "96150", "city": ""},
         )
 
         self.assertTrue(is_default_or_empty_params(None))
         self.assertTrue(is_default_or_empty_params({}))
         self.assertTrue(is_default_or_empty_params(dict(DEFAULT_CUSTOM_PARAMS)))
+        legacy_defaults = dict(DEFAULT_CUSTOM_PARAMS)
+        legacy_defaults["param_log_enabled"] = "true"
+        legacy_defaults["param_log_file"] = "logs/parameters.jsonl"
+        self.assertTrue(is_default_or_empty_params(legacy_defaults))
         self.assertFalse(is_default_or_empty_params({"zipcode": "96150"}))
         self.assertFalse(is_default_or_empty_params({"custom_extra": "yes"}))
         self.assertTrue(is_default_or_empty_params({"custom_extra": "   "}))

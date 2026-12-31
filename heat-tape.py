@@ -30,6 +30,7 @@ from param_store import (
 )
 from snow_balance import (
     DEFAULT_CUSTOM_PARAMS,
+    DEPRECATED_CUSTOM_PARAMS,
     POWER_STATUS_FAULT_NO_LOAD,
     POWER_STATUS_LABELS,
     HeatTapeConfig,
@@ -302,8 +303,16 @@ class HeatTapeNode(Node):
             merged = dict(DEFAULT_CUSTOM_PARAMS)
             merged.update(incoming)
 
+        removed_keys = [k for k in DEPRECATED_CUSTOM_PARAMS if k in incoming]
+        for k in DEPRECATED_CUSTOM_PARAMS:
+            merged.pop(k, None)
+
         missing_keys = [k for k in DEFAULT_CUSTOM_PARAMS if k not in incoming]
-        needs_pg3_save = bool(missing_keys) or (restored and merged != incoming)
+        needs_pg3_save = (
+            bool(missing_keys)
+            or bool(removed_keys)
+            or (restored and merged != incoming)
+        )
 
         should_log_config = False
         should_save_state = False
@@ -338,6 +347,8 @@ class HeatTapeNode(Node):
             LOGGER.info(f"Restored saved customParams from {restore_source}")
         elif missing_keys:
             LOGGER.info(f"Seeding default customParams keys: {', '.join(missing_keys)}")
+        if removed_keys:
+            LOGGER.info(f"Removing deprecated customParams keys: {', '.join(removed_keys)}")
 
         if should_persist_backup:
             self._save_params_backup(merged)
@@ -377,6 +388,8 @@ class HeatTapeNode(Node):
             ):
                 restored_merged = dict(DEFAULT_CUSTOM_PARAMS)
                 restored_merged.update(saved_from_data)
+                for k in DEPRECATED_CUSTOM_PARAMS:
+                    restored_merged.pop(k, None)
                 self.custom_params.load(restored_merged, save=True)
                 self.params = restored_merged
                 temp_spec = str(restored_merged.get("temp_sensor_node") or "").strip()

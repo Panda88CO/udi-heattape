@@ -158,8 +158,11 @@ class TestParamLogger(unittest.TestCase):
         self.assertTrue(parse_bool("unknown", default=True))
 
         cfg_default = HeatTapeConfig.from_params({})
-        self.assertTrue(cfg_default.param_log_enabled)
+        self.assertFalse(cfg_default.param_log_enabled)
         self.assertEqual(cfg_default.param_log_file, DEFAULT_PARAM_LOG_FILE)
+
+        cfg_enabled = HeatTapeConfig.from_params({"param_log_enabled": "true"})
+        self.assertTrue(cfg_enabled.param_log_enabled)
 
         cfg_custom = HeatTapeConfig.from_params(
             {"param_log_enabled": "false", "param_log_file": "  /tmp/my_heat.jsonl  "}
@@ -344,44 +347,26 @@ class TestParamLogger(unittest.TestCase):
                         "param_log_file": log_path,
                     }
                 )
-                # Initial sync runs on parameter_handler after missing keys are seeded? No, wait:
-                # missing_keys is True on partial dict so _maybe_initial_sync runs evaluate_snow_balance.
-                with open(log_path, encoding="utf-8") as fh:
-                    records = [json.loads(line) for line in fh]
-                self.assertEqual(len(records), 1)
-                self.assertEqual(records[0]["event"], "evaluation")
-                self.assertEqual(records[0]["trigger"], "startup")
-                self.assertEqual(records[0]["temperature"]["effective_f"], 26.0)
+                # Deprecated param_log_* keys are stripped from params and PG3x customparams; no JSONL file is written.
+                self.assertNotIn("param_log_enabled", node.params)
+                self.assertNotIn("param_log_file", node.params)
+                custom_data = getattr(node.custom_params, "_rawdata", None)
+                if custom_data is None:
+                    custom_data = node.custom_params.data
+                self.assertNotIn("param_log_enabled", custom_data)
+                self.assertNotIn("param_log_file", custom_data)
+                self.assertFalse(os.path.exists(log_path))
 
-                # Full merged params update with changed cable_watts_per_ft writes a 'config' + 'evaluation' record
+                # Full merged params update with changed cable_watts_per_ft still does not write JSONL
                 updated_params = dict(node.params)
                 updated_params["cable_watts_per_ft"] = "8.0"
                 node.parameter_handler(updated_params)
-                with open(log_path, encoding="utf-8") as fh:
-                    records = [json.loads(line) for line in fh]
-                self.assertEqual([r["event"] for r in records], ["evaluation", "config", "evaluation"])
-                self.assertEqual(records[1]["config"]["cable_watts_per_ft"], 8.0)
-                self.assertEqual(records[2]["trigger"], "config_change")
+                self.assertFalse(os.path.exists(log_path))
 
-                # Fetch error writes an 'error' record
+                # Fetch error still does not write JSONL
                 fetch_should_fail["flag"] = True
                 node.evaluate_snow_balance(force_report=False, trigger="long_poll")
-                with open(log_path, encoding="utf-8") as fh:
-                    records = [json.loads(line) for line in fh]
-                self.assertEqual(records[-1]["event"], "error")
-                self.assertEqual(records[-1]["stage"], "weather_fetch")
-                self.assertIn("network down", records[-1]["message"])
-
-                # Disabling param_log_enabled prevents further writes
-                count_before = len(records)
-                fetch_should_fail["flag"] = False
-                disabled_params = dict(node.params)
-                disabled_params["param_log_enabled"] = "false"
-                node.parameter_handler(disabled_params)
-                node.evaluate_snow_balance(force_report=False, trigger="long_poll")
-                with open(log_path, encoding="utf-8") as fh:
-                    records_after = [json.loads(line) for line in fh]
-                self.assertEqual(len(records_after), count_before)
+                self.assertFalse(os.path.exists(log_path))
             finally:
                 mod.fetch_open_meteo = orig_fetch
 

@@ -304,6 +304,25 @@ class TestDynamicProfile(unittest.TestCase):
             custom_sends2_after = [c for c in poly2.calls if c[0] == "send" and c[1] == "custom"]
             self.assertEqual(len(custom_sends2_after), 1)
 
+            # Deprecated param_log_* keys are absent from defaults and stripped once without looping
+            self.assertNotIn("param_log_enabled", DEFAULT_CUSTOM_PARAMS)
+            self.assertNotIn("param_log_file", DEFAULT_CUSTOM_PARAMS)
+            poly3 = _RecordingPoly()
+            node3 = mod.HeatTapeNode(poly3, "heattape", "heattape", "Roof Heat Tape Controller")
+            node3.param_store = ParamStore(backup_path=os.path.join(tmpdir, "b3.json"))
+            legacy_params = dict(DEFAULT_CUSTOM_PARAMS)
+            legacy_params["param_log_enabled"] = "true"
+            legacy_params["param_log_file"] = "logs/parameters.jsonl"
+            node3.parameter_handler(legacy_params)
+            custom_sends3 = [c for c in poly3.calls if c[0] == "send" and c[1] == "custom"]
+            self.assertEqual(len(custom_sends3), 1)
+            cleaned_saved = custom_sends3[0][2]["set"][0]["value"]
+            self.assertNotIn("param_log_enabled", cleaned_saved)
+            self.assertNotIn("param_log_file", cleaned_saved)
+            node3.parameter_handler(cleaned_saved)
+            custom_sends3_after = [c for c in poly3.calls if c[0] == "send" and c[1] == "custom"]
+            self.assertEqual(len(custom_sends3_after), 1)
+
     def test_profile_load_ignores_pg3x_db_driver_name_none(self):
         mod = _load_heat_tape_module()
         poly = _RecordingPoly()
@@ -385,7 +404,6 @@ class TestDynamicProfile(unittest.TestCase):
             node.params = {
                 "latitude": "38.9365",
                 "longitude": "-119.9571",
-                "param_log_enabled": "false",
             }
             node.drivers = [dict(d) for d in DEFAULT_DRIVERS]
             events = []
@@ -507,7 +525,6 @@ class TestDynamicProfile(unittest.TestCase):
                 "power_sensor_node": "ZW015_1.CPW",
                 "power_on_threshold_w": "10",
                 "power_report_delay_sec": "30",
-                "param_log_enabled": "false",
             }
             node.drivers = [dict(d) for d in DEFAULT_DRIVERS]
             driver_calls = []
