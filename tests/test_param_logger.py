@@ -368,6 +368,8 @@ class TestParamLogger(unittest.TestCase):
                 node.evaluate_snow_balance(force_report=False, trigger="long_poll")
                 self.assertFalse(os.path.exists(log_path))
             finally:
+                if node._initial_sync_thread is not None:
+                    node._initial_sync_thread.join(timeout=5.0)
                 mod.fetch_open_meteo = orig_fetch
 
 

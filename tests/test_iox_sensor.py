@@ -353,6 +353,60 @@ class TestIoxSensor(unittest.TestCase):
         self.assertIsNone(node._read_external_power("ZW015_1.CPW"))
         self.assertNotIn("isy_access", poly.Notices)
 
+    def test_heat_tape_node_fallback_to_bare_node_when_driver_missing(self):
+        mod = _load_heat_tape_module()
+        poly = _DummyPoly()
+        node = mod.HeatTapeNode(poly, "heattape", "heattape", "Roof Heat Tape Controller")
+
+        class _RoutingISY:
+            def __init__(self, responses):
+                self.valid = True
+                self.unauthorized = False
+                self.requested_paths = []
+                self._responses = responses
+
+            def cmd(self, path):
+                self.requested_paths.append(path)
+                return self._responses.get(path, "")
+
+        # Power: explicit .CPW returns 404 XML with no <property>, bare node returns VUE kW on ST
+        node.isy = _RoutingISY(
+            {
+                "/rest/status/n016_413964_1/CPW": (
+                    '<RestResponse succeeded="false"><status>404</status></RestResponse>'
+                ),
+                "/rest/status/n016_413964_1": (
+                    '<properties>'
+                    '<property id="ST" value="1020" formatted="1.02 kW" uom="30" prec="3"/>'
+                    '</properties>'
+                ),
+            }
+        )
+        self.assertEqual(node._read_external_power("n016_413964_1.CPW"), 1020.0)
+        self.assertEqual(
+            node.isy.requested_paths,
+            ["/rest/status/n016_413964_1/CPW", "/rest/status/n016_413964_1"],
+        )
+
+        # Temperature: explicit .CLITEMP returns 404 XML with no <property>, bare node returns F on ST
+        node.isy = _RoutingISY(
+            {
+                "/rest/status/n012_sensor/CLITEMP": (
+                    '<RestResponse succeeded="false"><status>404</status></RestResponse>'
+                ),
+                "/rest/status/n012_sensor": (
+                    '<properties>'
+                    '<property id="ST" value="324" formatted="32.4 F" uom="17" prec="1"/>'
+                    '</properties>'
+                ),
+            }
+        )
+        self.assertEqual(node._read_external_temperature("n012_sensor.CLITEMP"), 32.4)
+        self.assertEqual(
+            node.isy.requested_paths,
+            ["/rest/status/n012_sensor/CLITEMP", "/rest/status/n012_sensor"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

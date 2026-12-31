@@ -68,6 +68,7 @@ class HeatTapeNode(Node):
         self.custom_params = Custom(polyglot, "customparams")
         self.custom_data = Custom(polyglot, "customdata")
         self._lock = threading.Lock()
+        self._eval_lock = threading.Lock()
         self.isy = None
         self.params = {}
         self.state = default_state()
@@ -79,6 +80,7 @@ class HeatTapeNode(Node):
         self._data_loaded = False
         self._params_loaded = False
         self._initial_sync_done = False
+        self._initial_sync_thread: Optional[threading.Thread] = None
         plugin_dir = os.path.dirname(os.path.abspath(__file__))
         self.param_logger = ParameterLogger(base_dir=plugin_dir)
         self.param_store = ParamStore(plugin_dir=plugin_dir)
@@ -140,11 +142,7 @@ class HeatTapeNode(Node):
         LOGGER.info("CONFIGDONE received")
         with self._lock:
             self._config_done = True
-        threading.Thread(
-            target=self._maybe_initial_sync,
-            name="ConfigDoneInitialSync",
-            daemon=True,
-        ).start()
+        self._maybe_initial_sync()
 
     def _ensure_isy(self):
         with self._lock:
@@ -365,7 +363,11 @@ class HeatTapeNode(Node):
                 self._write_param_log(
                     cfg, build_config_record(cfg, trigger="config_change")
                 )
-            self.evaluate_snow_balance(force_report=True, trigger="config_change")
+            self._run_evaluate_async(
+                force_report=True,
+                trigger="config_change",
+                name="HeatTapeConfigSync",
+            )
         else:
             self._maybe_initial_sync()
 
@@ -414,6 +416,22 @@ class HeatTapeNode(Node):
     def _save_state(self):
         self.custom_data.load(dict(self.state), save=True)
 
+    def _run_evaluate_async(
+        self,
+        *,
+        force_report: bool,
+        trigger: str,
+        name: str,
+    ) -> threading.Thread:
+        thread = threading.Thread(
+            target=self.evaluate_snow_balance,
+            kwargs={"force_report": force_report, "trigger": trigger},
+            name=name,
+            daemon=True,
+        )
+        thread.start()
+        return thread
+
     def _maybe_initial_sync(self):
         with self._lock:
             ready_for_sync = self._started and (
@@ -422,7 +440,14 @@ class HeatTapeNode(Node):
             if not ready_for_sync or self._initial_sync_done:
                 return
             self._initial_sync_done = True
-        self.evaluate_snow_balance(force_report=True, trigger="startup")
+            thread = threading.Thread(
+                target=self.evaluate_snow_balance,
+                kwargs={"force_report": True, "trigger": "startup"},
+                name="HeatTapeInitialSync",
+                daemon=True,
+            )
+            self._initial_sync_thread = thread
+        thread.start()
 
     def poll(self, pollflag):
         if pollflag == "longPoll":
@@ -444,7 +469,7 @@ class HeatTapeNode(Node):
             return None
 
         isy = self._ensure_isy()
-        deadline = time.monotonic() + 3.0
+        deadline = time.monotonic() + 5.0
         while not isy.valid and not isy.unauthorized and time.monotonic() < deadline:
             time.sleep(0.1)
 
@@ -475,33 +500,67 @@ class HeatTapeNode(Node):
             LOGGER.warning(f"Failed to fetch IoX status '{sensor_spec}': {exc}.")
             return None
 
-    def _read_external_temperature(self, sensor_spec: str) -> Optional[float]:
-        fetched = self._fetch_iox_status_xml(sensor_spec, "temp_sensor_node")
-        if fetched is None:
-            return None
-        xml_text, driver = fetched
-        try:
-            return parse_iox_temperature_xml(xml_text, driver=driver)
-        except Exception as exc:
+    def _read_iox_sensor_value(
+        self,
+        sensor_spec: str,
+        param_name: str,
+        kind: str,
+        parser,
+        fallback_desc: str,
+    ) -> Optional[float]:
+        fetched = self._fetch_iox_status_xml(sensor_spec, param_name)
+        node_addr, explicit_driver = parse_iox_node_spec(sensor_spec)
+        primary_exc = None
+        if fetched is not None:
+            xml_text, driver = fetched
+            try:
+                return parser(xml_text, driver=driver)
+            except Exception as exc:
+                primary_exc = exc
+
+        if (
+            explicit_driver
+            and node_addr
+            and self.isy is not None
+            and self.isy.valid
+            and not self.isy.unauthorized
+        ):
+            fallback_fetched = self._fetch_iox_status_xml(node_addr, param_name)
+            if fallback_fetched is not None:
+                try:
+                    val = parser(fallback_fetched[0], driver=None)
+                    LOGGER.info(
+                        f"IoX {param_name} '{sensor_spec}' driver '{explicit_driver}' "
+                        f"not found; auto-selected from bare node '{node_addr}'."
+                    )
+                    return val
+                except Exception:
+                    pass
+
+        if primary_exc is not None:
             LOGGER.warning(
-                f"Failed to parse IoX temperature sensor '{sensor_spec}': {exc}; "
-                "falling back to Open-Meteo."
+                f"Failed to parse IoX {kind} sensor '{sensor_spec}': {primary_exc}; "
+                f"{fallback_desc}"
             )
-            return None
+        return None
+
+    def _read_external_temperature(self, sensor_spec: str) -> Optional[float]:
+        return self._read_iox_sensor_value(
+            sensor_spec,
+            "temp_sensor_node",
+            "temperature",
+            parse_iox_temperature_xml,
+            "falling back to Open-Meteo.",
+        )
 
     def _read_external_power(self, sensor_spec: str) -> Optional[float]:
-        fetched = self._fetch_iox_status_xml(sensor_spec, "power_sensor_node")
-        if fetched is None:
-            return None
-        xml_text, driver = fetched
-        try:
-            return parse_iox_power_xml(xml_text, driver=driver)
-        except Exception as exc:
-            LOGGER.warning(
-                f"Failed to parse IoX power sensor '{sensor_spec}': {exc}; "
-                "continuing without live power feedback."
-            )
-            return None
+        return self._read_iox_sensor_value(
+            sensor_spec,
+            "power_sensor_node",
+            "power",
+            parse_iox_power_xml,
+            "continuing without live power feedback.",
+        )
 
     def _resolve_coordinates(self, cfg: HeatTapeConfig) -> Optional[Tuple[float, float]]:
         if cfg.latitude is not None and cfg.longitude is not None:
@@ -552,6 +611,14 @@ class HeatTapeNode(Node):
         return None
 
     def evaluate_snow_balance(self, force_report: bool = False, trigger: str = "poll"):
+        with self._eval_lock:
+            return self._evaluate_snow_balance_locked(
+                force_report=force_report, trigger=trigger
+            )
+
+    def _evaluate_snow_balance_locked(
+        self, force_report: bool = False, trigger: str = "poll"
+    ):
         with self._lock:
             cfg = HeatTapeConfig.from_params(self.params)
 
@@ -704,7 +771,9 @@ class HeatTapeNode(Node):
         )
 
     def cmd_query(self, command):
-        self.evaluate_snow_balance(force_report=True, trigger="query")
+        self._run_evaluate_async(
+            force_report=True, trigger="query", name="HeatTapeQuery"
+        )
 
     def cmd_seed_snow(self, command):
         val = float(command.get("value", 0.0))
@@ -712,7 +781,9 @@ class HeatTapeNode(Node):
             self.state["channel_swe_in"] = max(0.0, round(val, 4))
             self._save_state()
             self.setDriver("GV0", self.state["channel_swe_in"])
-        self.evaluate_snow_balance(force_report=True, trigger="seed_snow")
+        self._run_evaluate_async(
+            force_report=True, trigger="seed_snow", name="HeatTapeSeedSnow"
+        )
 
     def cmd_reset_swe(self, command):
         with self._lock:
@@ -721,7 +792,9 @@ class HeatTapeNode(Node):
             self._save_state()
             self.setDriver("GV0", 0.0)
             self.setDriver("GV3", 0.0)
-        self.evaluate_snow_balance(force_report=True, trigger="reset_swe")
+        self._run_evaluate_async(
+            force_report=True, trigger="reset_swe", name="HeatTapeResetSwe"
+        )
 
     commands = {
         "QUERY": cmd_query,

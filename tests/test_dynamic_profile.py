@@ -598,6 +598,96 @@ class TestDynamicProfile(unittest.TestCase):
                 self.assertTrue(timer1.cancelled)
                 self.assertEqual(len(created_timers), 1)
 
+    def test_initial_sync_does_not_block_callback_thread_waiting_for_isy(self):
+        import time as _time
+        from datetime import datetime, timezone
+        from unittest import mock
+
+        mod = _load_heat_tape_module()
+        now = datetime(2026, 12, 6, 14, 0, tzinfo=timezone.utc)
+        weather_payload = {
+            "hourly": {
+                "time": [now.strftime("%Y-%m-%dT%H:00")],
+                "temperature_2m": [27.0],
+                "snowfall_water_equivalent": [5.08],  # 0.20 in SWE
+                "snow_depth": [0.2],
+            }
+        }
+        orig_dt = mod.step_snow_balance.__globals__["datetime"]
+
+        class _FixedDateTime(orig_dt):
+            @classmethod
+            def now(cls, tz=None):
+                return now if tz is None else now.astimezone(tz)
+
+        class _DeferredISY:
+            def __init__(self, poly):
+                self.valid = False
+                self.unauthorized = False
+
+            def cmd(self, path):
+                return (
+                    '<properties>'
+                    '<property id="CPW" value="850" uom="73" prec="0" formatted="850 Watts"/>'
+                    '</properties>'
+                )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            poly = _RecordingPoly()
+            node = mod.HeatTapeNode(poly, "heattape", "heattape", "Roof Heat Tape Controller")
+            node.param_store = ParamStore(backup_path=os.path.join(tmpdir, "backup.json"))
+            node.drivers = [dict(d) for d in DEFAULT_DRIVERS]
+            driver_map = {d["driver"]: d["value"] for d in node.drivers}
+
+            def fake_get_driver(driver):
+                return driver_map.get(driver)
+
+            def fake_set_driver(driver, value, report=True, force=False, uom=None, text=None):
+                changed = driver_map.get(driver) != value
+                driver_map[driver] = value
+                for d in node.drivers:
+                    if d["driver"] == driver:
+                        if uom is not None:
+                            d["uom"] = uom
+                        d["value"] = value
+                        break
+                return changed
+
+            node.getDriver = fake_get_driver
+            node.setDriver = fake_set_driver
+            node.reportCmd = lambda cmd: None
+            node._st_publish_delay_sec = 0.0
+
+            with (
+                mock.patch.object(mod, "ISY", _DeferredISY),
+                mock.patch.object(mod, "fetch_open_meteo", return_value=weather_payload),
+                mock.patch.dict(mod.step_snow_balance.__globals__, {"datetime": _FixedDateTime}),
+            ):
+                node.start()
+                node.data_handler({})
+                t0 = _time.monotonic()
+                node.parameter_handler(
+                    {
+                        "latitude": "38.9365",
+                        "longitude": "-119.9571",
+                        "power_sensor_node": "ZW015_1.CPW",
+                        "power_report_delay_sec": "0",
+                    }
+                )
+                elapsed = _time.monotonic() - t0
+                # Must return immediately instead of blocking _parseInput waiting for getIsyInfo
+                self.assertLess(elapsed, 0.5)
+                self.assertIsNotNone(node._initial_sync_thread)
+                self.assertIsNotNone(node.isy)
+                self.assertFalse(node.isy.valid)
+
+                # Simulate _parseInput subsequently delivering getIsyInfo
+                node.isy.valid = True
+                node._initial_sync_thread.join(timeout=5.0)
+                self.assertFalse(node._initial_sync_thread.is_alive())
+                self.assertEqual(driver_map["GV6"], 850.0)
+                self.assertEqual(driver_map["GV7"], 2)  # Heating (not Not Monitored / 0)
+
 
 if __name__ == "__main__":
     unittest.main()
