@@ -28,6 +28,7 @@ PG3x / eISY-UI node server for automating roof heat tape using Open-Meteo Snow W
 - `power_sensor_node` *(optional)*: Power-metering IoX outlet/plug node (e.g., `ZW015_1.CPW` or `n006_outlet.ST`). When set, cable melt and drain-buffer countdown only advance when measured load confirms heating is active, and GFCI/breaker trips raise `Power Status = Fault (No Load)`.
 - `cable_length_ft` *(optional)*: Total heat tape length in feet. When set alongside `power_sensor_node`, live `measured_watts / cable_length_ft` is used for melt calculations instead of `cable_watts_per_ft`.
 - `power_on_threshold_w` (default: `10.0`): Minimum measured Watts considered active heating.
+- `power_report_delay_sec` (default: `30`): Seconds to wait after a `Heat Tape Demand` (`ST`) On/Off transition before re-reading `power_sensor_node` and updating `Measured Power` (`GV6`) and `Power Status` (`GV7`) (set to `0` to disable).
 
 ### Parameter Monitoring Log
 - `param_log_enabled` (default: `true`): Enables writing structured parameter snapshots on evaluations, configuration changes, and errors.

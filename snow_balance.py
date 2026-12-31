@@ -46,6 +46,7 @@ DEFAULT_CUSTOM_PARAMS: Dict[str, str] = {
     "power_sensor_node": "",
     "cable_length_ft": "",
     "power_on_threshold_w": "10.0",
+    "power_report_delay_sec": "30",
     "param_log_enabled": "true",
     "param_log_file": DEFAULT_PARAM_LOG_FILE,
 }
@@ -105,6 +106,7 @@ class HeatTapeConfig:
     power_sensor_node: str = ""
     cable_length_ft: Optional[float] = None
     power_on_threshold_w: float = 10.0
+    power_report_delay_sec: float = 30.0
     param_log_enabled: bool = True
     param_log_file: str = DEFAULT_PARAM_LOG_FILE
 
@@ -149,6 +151,7 @@ class HeatTapeConfig:
             power_sensor_node=str(params.get("power_sensor_node") or "").strip(),
             cable_length_ft=cable_length_ft,
             power_on_threshold_w=max(0.0, _num("power_on_threshold_w", 10.0)),
+            power_report_delay_sec=max(0.0, _num("power_report_delay_sec", 30.0)),
             param_log_enabled=parse_bool(params.get("param_log_enabled"), default=True),
             param_log_file=str(params.get("param_log_file") or "").strip() or DEFAULT_PARAM_LOG_FILE,
         )
@@ -341,6 +344,21 @@ def hourly_tape_melt_inches(
     return (effective_watts * cfg.thermal_efficiency) / wh_per_in
 
 
+def classify_power_status(
+    measured_power_w: Optional[float],
+    desired_on: bool,
+    threshold_w: float,
+    *,
+    expect_load_now: bool,
+) -> int:
+    """Classify the heat tape power status code from a live power reading."""
+    if measured_power_w is None:
+        return POWER_STATUS_UNMONITORED
+    if measured_power_w >= threshold_w:
+        return POWER_STATUS_HEATING if desired_on else POWER_STATUS_ACTIVE_NO_DEMAND
+    return POWER_STATUS_FAULT_NO_LOAD if (expect_load_now and desired_on) else POWER_STATUS_OFF
+
+
 def step_snow_balance(
     state: Dict[str, Any],
     hourly: Dict[str, list],
@@ -456,16 +474,12 @@ def step_snow_balance(
 
     power_enable = desired_on
 
-    if measured_power_w is None:
-        power_status = POWER_STATUS_UNMONITORED
-    elif power_detected:
-        power_status = POWER_STATUS_HEATING if desired_on else POWER_STATUS_ACTIVE_NO_DEMAND
-    else:
-        power_status = (
-            POWER_STATUS_FAULT_NO_LOAD
-            if (prev_tape_on and desired_on)
-            else POWER_STATUS_OFF
-        )
+    power_status = classify_power_status(
+        measured_power_w,
+        desired_on,
+        cfg.power_on_threshold_w,
+        expect_load_now=prev_tape_on,
+    )
 
     est_hours_left = round(swe / melt_per_hr, 1) if melt_per_hr > 0 else 0.0
     state["tape_on"] = desired_on

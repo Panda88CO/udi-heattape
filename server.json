@@ -13,8 +13,8 @@
     {
       "title": "Roof Heat Tape Snow-Balance Node Server",
       "author": "Custom Local Plugin",
-      "version": "1.0.0",
-      "date": "2026-12-06",
+      "version": "1.0.1",
+      "date": "2026-12-31",
       "source": "https://github.com/Panda88CO/udi-heattape",
       "license": "MIT"
     }

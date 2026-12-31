@@ -31,7 +31,9 @@ from param_store import (
 from snow_balance import (
     DEFAULT_CUSTOM_PARAMS,
     POWER_STATUS_FAULT_NO_LOAD,
+    POWER_STATUS_LABELS,
     HeatTapeConfig,
+    classify_power_status,
     default_state,
     fetch_open_meteo,
     resolve_location,
@@ -41,6 +43,7 @@ from snow_balance import (
 
 class HeatTapeNode(Node):
     id = "HEATTAPE"
+    _st_publish_delay_sec = 1.0
 
     drivers = [
         {"driver": "ST", "value": 0, "uom": 25, "name": "Heat Tape Demand"},
@@ -79,6 +82,7 @@ class HeatTapeNode(Node):
         self.param_logger = ParameterLogger(base_dir=plugin_dir)
         self.param_store = ParamStore(plugin_dir=plugin_dir)
         self._last_logged_config = None
+        self._power_refresh_timer: Optional[threading.Timer] = None
 
         self.poly.subscribe(self.poly.START, self.start, address)
         self.poly.subscribe(self.poly.ADDNODEDONE, self.handle_addnode_done)
@@ -156,6 +160,95 @@ class HeatTapeNode(Node):
         notices = getattr(self.poly, "Notices", None)
         if notices is not None and key in notices:
             notices.delete(key)
+
+    def _get_driver_value(self, driver: str):
+        getter = getattr(self, "getDriver", None)
+        if callable(getter):
+            return getter(driver)
+        for drv in getattr(self, "drivers", []):
+            if drv.get("driver") == driver:
+                return drv.get("value")
+        return None
+
+    def _publish_driver(
+        self,
+        driver: str,
+        value,
+        *,
+        force: bool = False,
+        uom: Optional[int] = None,
+    ) -> bool:
+        kwargs = {}
+        if force:
+            kwargs["force"] = True
+        if uom is not None:
+            kwargs["uom"] = uom
+        try:
+            changed = self.setDriver(driver, value, **kwargs)
+        except TypeError:
+            if uom is not None:
+                changed = self.setDriver(driver, value, uom=uom)
+            else:
+                changed = self.setDriver(driver, value)
+        return bool(changed) or force
+
+    def _cancel_power_refresh(self) -> None:
+        with self._lock:
+            timer = self._power_refresh_timer
+            self._power_refresh_timer = None
+        if timer is not None:
+            timer.cancel()
+
+    def _schedule_power_refresh(self, delay_sec: float) -> None:
+        with self._lock:
+            old_timer = self._power_refresh_timer
+            self._power_refresh_timer = None
+        if old_timer is not None:
+            old_timer.cancel()
+        if delay_sec <= 0:
+            return
+        timer = threading.Timer(delay_sec, self._refresh_power_status)
+        timer.daemon = True
+        with self._lock:
+            self._power_refresh_timer = timer
+        timer.start()
+
+    def _refresh_power_status(self) -> None:
+        with self._lock:
+            self._power_refresh_timer = None
+            cfg = HeatTapeConfig.from_params(self.params)
+        if not cfg.power_sensor_node:
+            return
+        measured_power_w = self._read_external_power(cfg.power_sensor_node)
+        if measured_power_w is None:
+            LOGGER.warning(
+                f"Delayed power refresh failed for '{cfg.power_sensor_node}'; "
+                "leaving existing power drivers unchanged."
+            )
+            return
+        with self._lock:
+            desired_on = bool(self.state.get("tape_on", False))
+            power_w = round(measured_power_w, 1)
+            power_status = classify_power_status(
+                measured_power_w,
+                desired_on,
+                cfg.power_on_threshold_w,
+                expect_load_now=True,
+            )
+            self._publish_driver("GV6", power_w, force=True)
+            self._publish_driver("GV7", power_status, force=True)
+        if power_status == POWER_STATUS_FAULT_NO_LOAD:
+            self._set_notice(
+                "power_fault",
+                "Heat tape demand is ON but measured power is below threshold; "
+                "check GFCI breaker or outlet.",
+            )
+        else:
+            self._clear_notice("power_fault")
+        status_label = POWER_STATUS_LABELS.get(power_status, str(power_status))
+        LOGGER.info(
+            f"Delayed power refresh: Power={power_w}W ({status_label})"
+        )
 
     def _write_param_log(self, cfg: HeatTapeConfig, record: dict):
         if not cfg.param_log_enabled:
@@ -485,6 +578,8 @@ class HeatTapeNode(Node):
         if cfg.power_sensor_node:
             measured_power_w = self._read_external_power(cfg.power_sensor_node)
 
+        st_changed = False
+        desired_on = False
         with self._lock:
             prev_on = bool(self.state.get("tape_on", False))
             try:
@@ -509,15 +604,38 @@ class HeatTapeNode(Node):
                 self._last_logged_config = config_to_dict(cfg)
 
                 desired_on = metrics["desired_on"]
-                self.setDriver("ST", 1 if desired_on else 0)
-                self.setDriver("GV0", metrics["channel_swe_in"])
-                self.setDriver("GV1", metrics["current_temp_display"], uom=metrics["temp_uom"])
-                self.setDriver("GV2", metrics["est_hours_left"])
-                self.setDriver("GV3", metrics["drain_buffer_left"])
-                self.setDriver("GV4", metrics["ground_depth_in"])
-                self.setDriver("GV5", 1 if metrics["power_enable"] else 0)
-                self.setDriver("GV6", metrics["measured_power_w"])
-                self.setDriver("GV7", metrics["power_status"])
+                new_st = 1 if desired_on else 0
+                current_st = self._get_driver_value("ST")
+                try:
+                    st_changed = current_st is None or int(float(current_st)) != new_st
+                except (TypeError, ValueError):
+                    st_changed = True
+
+                metric_updates = (
+                    ("GV0", metrics["channel_swe_in"], None),
+                    ("GV1", metrics["current_temp_display"], metrics["temp_uom"]),
+                    ("GV2", metrics["est_hours_left"], None),
+                    ("GV3", metrics["drain_buffer_left"], None),
+                    ("GV4", metrics["ground_depth_in"], None),
+                    ("GV5", 1 if metrics["power_enable"] else 0, None),
+                    ("GV6", metrics["measured_power_w"], None),
+                    ("GV7", metrics["power_status"], None),
+                )
+                reported_any_metric = False
+                for drv_id, drv_val, drv_uom in metric_updates:
+                    if self._publish_driver(
+                        drv_id, drv_val, force=force_report, uom=drv_uom
+                    ):
+                        reported_any_metric = True
+
+                if (
+                    (st_changed or force_report)
+                    and reported_any_metric
+                    and self._st_publish_delay_sec > 0
+                ):
+                    time.sleep(self._st_publish_delay_sec)
+
+                self._publish_driver("ST", new_st, force=force_report)
 
                 if desired_on != prev_on or force_report:
                     self.reportCmd("DON" if desired_on else "DOF")
@@ -542,6 +660,11 @@ class HeatTapeNode(Node):
             )
         else:
             self._clear_notice("power_fault")
+
+        if not cfg.power_sensor_node or cfg.power_report_delay_sec <= 0:
+            self._cancel_power_refresh()
+        elif st_changed or desired_on != prev_on:
+            self._schedule_power_refresh(cfg.power_report_delay_sec)
 
         temp_src = f"IoX:{cfg.temp_sensor_node}" if external_temp_f is not None else "Open-Meteo"
         power_desc = (
@@ -604,7 +727,7 @@ def bootstrap_node(polyglot, node: HeatTapeNode) -> None:
 if __name__ == "__main__":
     try:
         polyglot = Interface([])
-        polyglot.start({"version": "1.0.0", "requestId": True})
+        polyglot.start({"version": "1.0.1", "requestId": True})
         polyglot.setCustomParamsDoc()
         node = HeatTapeNode(polyglot, "heattape", "heattape", "Roof Heat Tape Controller")
         bootstrap_node(polyglot, node)

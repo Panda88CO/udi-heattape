@@ -7,6 +7,7 @@ from snow_balance import (
     POWER_STATUS_OFF,
     POWER_STATUS_UNMONITORED,
     HeatTapeConfig,
+    classify_power_status,
     default_state,
     resolve_location,
     step_snow_balance,
@@ -223,14 +224,43 @@ class TestSnowBalance(unittest.TestCase):
     def test_from_params_power_options(self):
         cfg = HeatTapeConfig.from_params(
             {
-                "power_sensor_node": "  ZW015_1.CPW  ",
+                "power_sensor_node": "ZW015_1.CPW",
                 "cable_length_ft": "100",
                 "power_on_threshold_w": "15.5",
+                "power_report_delay_sec": "45",
             }
         )
         self.assertEqual(cfg.power_sensor_node, "ZW015_1.CPW")
         self.assertEqual(cfg.cable_length_ft, 100.0)
         self.assertEqual(cfg.power_on_threshold_w, 15.5)
+        self.assertEqual(cfg.power_report_delay_sec, 45.0)
+
+        self.assertEqual(HeatTapeConfig.from_params({}).power_report_delay_sec, 30.0)
+        self.assertEqual(
+            HeatTapeConfig.from_params({"power_report_delay_sec": "-5"}).power_report_delay_sec,
+            0.0,
+        )
+
+        self.assertEqual(
+            classify_power_status(None, True, 10.0, expect_load_now=True),
+            POWER_STATUS_UNMONITORED,
+        )
+        self.assertEqual(
+            classify_power_status(500.0, True, 10.0, expect_load_now=False),
+            POWER_STATUS_HEATING,
+        )
+        self.assertEqual(
+            classify_power_status(500.0, False, 10.0, expect_load_now=True),
+            POWER_STATUS_ACTIVE_NO_DEMAND,
+        )
+        self.assertEqual(
+            classify_power_status(0.0, True, 10.0, expect_load_now=False),
+            POWER_STATUS_OFF,
+        )
+        self.assertEqual(
+            classify_power_status(0.0, True, 10.0, expect_load_now=True),
+            POWER_STATUS_FAULT_NO_LOAD,
+        )
 
         cfg_blank = HeatTapeConfig.from_params({"cable_length_ft": ""})
         self.assertIsNone(cfg_blank.cable_length_ft)

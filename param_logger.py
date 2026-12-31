@@ -38,6 +38,7 @@ def config_to_dict(cfg: HeatTapeConfig) -> Dict[str, Any]:
         "power_sensor_node": cfg.power_sensor_node,
         "cable_length_ft": cfg.cable_length_ft,
         "power_on_threshold_w": cfg.power_on_threshold_w,
+        "power_report_delay_sec": cfg.power_report_delay_sec,
         "param_log_enabled": cfg.param_log_enabled,
         "param_log_file": cfg.param_log_file,
     }

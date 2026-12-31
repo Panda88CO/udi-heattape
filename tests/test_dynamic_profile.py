@@ -355,6 +355,232 @@ class TestDynamicProfile(unittest.TestCase):
             )
             self.assertEqual([r["uom"] for r in temp_ed["ranges"]], ["4", "17"])
 
+    def test_evaluate_snow_balance_publishes_metrics_before_st_and_cmd(self):
+        from datetime import datetime, timezone
+        from unittest import mock
+
+        mod = _load_heat_tape_module()
+        now = datetime(2026, 12, 6, 14, 0, tzinfo=timezone.utc)
+        weather_payload = {
+            "hourly": {
+                "time": [
+                    now.strftime("%Y-%m-%dT%H:00"),
+                ],
+                "temperature_2m": [27.0],
+                "snowfall_water_equivalent": [5.08],  # 0.20 in SWE
+                "snow_depth": [0.2],
+            }
+        }
+        orig_dt = mod.step_snow_balance.__globals__["datetime"]
+
+        class _FixedDateTime(orig_dt):
+            @classmethod
+            def now(cls, tz=None):
+                return now if tz is None else now.astimezone(tz)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            poly = _RecordingPoly()
+            node = mod.HeatTapeNode(poly, "heattape", "heattape", "Roof Heat Tape Controller")
+            node.param_store = ParamStore(backup_path=os.path.join(tmpdir, "backup.json"))
+            node.params = {
+                "latitude": "38.9365",
+                "longitude": "-119.9571",
+                "param_log_enabled": "false",
+            }
+            node.drivers = [dict(d) for d in DEFAULT_DRIVERS]
+            events = []
+
+            def fake_get_driver(driver):
+                for d in node.drivers:
+                    if d["driver"] == driver:
+                        return d["value"]
+                return None
+
+            def fake_set_driver(driver, value, report=True, force=False, uom=None, text=None):
+                changed = False
+                for d in node.drivers:
+                    if d["driver"] == driver:
+                        if uom is not None and d["uom"] != uom:
+                            d["uom"] = uom
+                            changed = True
+                        if d["value"] != value:
+                            d["value"] = value
+                            changed = True
+                        break
+                events.append(("setDriver", driver, force, changed, uom))
+                return changed
+
+            def fake_report_cmd(cmd):
+                events.append(("reportCmd", cmd))
+
+            def fake_sleep(seconds):
+                events.append(("sleep", seconds))
+
+            node.getDriver = fake_get_driver
+            node.setDriver = fake_set_driver
+            node.reportCmd = fake_report_cmd
+
+            with (
+                mock.patch.object(mod, "fetch_open_meteo", return_value=weather_payload),
+                mock.patch.object(mod.time, "sleep", side_effect=fake_sleep),
+                mock.patch.dict(mod.step_snow_balance.__globals__, {"datetime": _FixedDateTime}),
+            ):
+                # 1. Force report (e.g. startup/query) publishes GV0-GV7 with force=True, sleeps, then ST & DON
+                node.evaluate_snow_balance(force_report=True, trigger="startup")
+                expected_gv = [f"GV{i}" for i in range(8)]
+                self.assertEqual(
+                    events[:8],
+                    [
+                        ("setDriver", "GV0", True, True, None),
+                        ("setDriver", "GV1", True, True, 17),
+                        ("setDriver", "GV2", True, True, None),
+                        ("setDriver", "GV3", True, True, None),
+                        ("setDriver", "GV4", True, True, None),
+                        ("setDriver", "GV5", True, True, None),
+                        ("setDriver", "GV6", True, False, None),
+                        ("setDriver", "GV7", True, False, None),
+                    ],
+                )
+                self.assertEqual(events[8], ("sleep", node._st_publish_delay_sec))
+                self.assertEqual(events[9], ("setDriver", "ST", True, True, None))
+                self.assertEqual(events[10], ("reportCmd", "DON"))
+                self.assertEqual([e[1] for e in events[:8]], expected_gv)
+
+                # 2. Subsequent poll where ST does not change must NOT sleep
+                events.clear()
+                node.evaluate_snow_balance(force_report=False, trigger="long_poll")
+                self.assertFalse(any(e[0] == "sleep" for e in events))
+                self.assertEqual([e[1] for e in events[:8]], expected_gv)
+                self.assertEqual(events[8][1], "ST")
+                self.assertEqual(events[8][2], False)
+                self.assertFalse(any(e[0] == "reportCmd" for e in events))
+
+    def test_delayed_power_refresh_after_demand_transition(self):
+        from datetime import datetime, timezone
+        from unittest import mock
+
+        mod = _load_heat_tape_module()
+        now = datetime(2026, 12, 6, 14, 0, tzinfo=timezone.utc)
+        weather_payload = {
+            "hourly": {
+                "time": [now.strftime("%Y-%m-%dT%H:00")],
+                "temperature_2m": [27.0],
+                "snowfall_water_equivalent": [5.08],  # 0.20 in SWE
+                "snow_depth": [0.2],
+            }
+        }
+        orig_dt = mod.step_snow_balance.__globals__["datetime"]
+
+        class _FixedDateTime(orig_dt):
+            @classmethod
+            def now(cls, tz=None):
+                return now if tz is None else now.astimezone(tz)
+
+        class _FakeTimer:
+            def __init__(self, interval, function):
+                self.interval = interval
+                self.function = function
+                self.daemon = False
+                self.started = False
+                self.cancelled = False
+
+            def start(self):
+                self.started = True
+
+            def cancel(self):
+                self.cancelled = True
+
+        created_timers = []
+
+        def fake_timer(interval, function):
+            t = _FakeTimer(interval, function)
+            created_timers.append(t)
+            return t
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            poly = _RecordingPoly()
+            node = mod.HeatTapeNode(poly, "heattape", "heattape", "Roof Heat Tape Controller")
+            node.param_store = ParamStore(backup_path=os.path.join(tmpdir, "backup.json"))
+            node.params = {
+                "latitude": "38.9365",
+                "longitude": "-119.9571",
+                "power_sensor_node": "ZW015_1.CPW",
+                "power_on_threshold_w": "10",
+                "power_report_delay_sec": "30",
+                "param_log_enabled": "false",
+            }
+            node.drivers = [dict(d) for d in DEFAULT_DRIVERS]
+            driver_calls = []
+
+            def fake_get_driver(driver):
+                for d in node.drivers:
+                    if d["driver"] == driver:
+                        return d["value"]
+                return None
+
+            def fake_set_driver(driver, value, report=True, force=False, uom=None, text=None):
+                changed = False
+                for d in node.drivers:
+                    if d["driver"] == driver:
+                        if uom is not None and d["uom"] != uom:
+                            d["uom"] = uom
+                            changed = True
+                        if d["value"] != value:
+                            d["value"] = value
+                            changed = True
+                        break
+                driver_calls.append((driver, value, force))
+                return changed
+
+            node.getDriver = fake_get_driver
+            node.setDriver = fake_set_driver
+            node.reportCmd = lambda cmd: None
+
+            with (
+                mock.patch.object(mod, "fetch_open_meteo", return_value=weather_payload),
+                mock.patch.object(mod.time, "sleep"),
+                mock.patch.object(mod.threading, "Timer", side_effect=fake_timer),
+                mock.patch.dict(mod.step_snow_balance.__globals__, {"datetime": _FixedDateTime}),
+            ):
+                # 1. Demand Off -> On schedules daemon timer for 30s
+                with mock.patch.object(node, "_read_external_power", return_value=0.0):
+                    node.evaluate_snow_balance(force_report=False, trigger="long_poll")
+                self.assertEqual(len(created_timers), 1)
+                timer1 = created_timers[0]
+                self.assertEqual(timer1.interval, 30.0)
+                self.assertTrue(timer1.daemon)
+                self.assertTrue(timer1.started)
+
+                # 2. Subsequent poll with unchanged ST does not schedule another timer
+                with mock.patch.object(node, "_read_external_power", return_value=800.0):
+                    node.evaluate_snow_balance(force_report=False, trigger="long_poll")
+                self.assertEqual(len(created_timers), 1)
+
+                # 3. Timer callback with live load updates only GV6/GV7 and clears power_fault
+                poly.Notices["power_fault"] = "old fault"
+                driver_calls.clear()
+                with mock.patch.object(node, "_read_external_power", return_value=825.4):
+                    timer1.function()
+                self.assertEqual(driver_calls, [("GV6", 825.4, True), ("GV7", 2, True)])
+                self.assertNotIn("power_fault", poly.Notices)
+
+                # 4. Timer callback with 0W while demand is ON sets Fault (No Load) and notice
+                driver_calls.clear()
+                with mock.patch.object(node, "_read_external_power", return_value=0.0):
+                    timer1.function()
+                self.assertEqual(driver_calls, [("GV6", 0.0, True), ("GV7", 3, True)])
+                self.assertIn("power_fault", poly.Notices)
+
+                # 5. Disabled delay (0) does not schedule and cancels any existing timer
+                node._power_refresh_timer = timer1
+                node.params["power_report_delay_sec"] = "0"
+                node.state["tape_on"] = False
+                node.drivers[0]["value"] = 0
+                with mock.patch.object(node, "_read_external_power", return_value=0.0):
+                    node.evaluate_snow_balance(force_report=False, trigger="long_poll")
+                self.assertTrue(timer1.cancelled)
+                self.assertEqual(len(created_timers), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
